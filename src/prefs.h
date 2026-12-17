@@ -6,7 +6,7 @@
 #define SCROLL_LINES_DEF	8
 
 struct nugsurf_prefs {
-	int scroll_lines;	/* lines per scrollbar-arrow click */
+	int scroll_lines;	/* lines per arrow/wheel / scrollbar-arrow click */
 };
 
 void prefs_init(struct nugsurf_prefs *p);	/* defaults */

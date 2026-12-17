@@ -32,13 +32,24 @@ enum {
 
 enum {
 	M_STOP = 1, M_HOME, M_BACK, M_FORWARD, M_RELOAD, M_OPENLOC, M_TEST,
-	M_BOOKMARK, M_BOOKMARKS, M_SAVEPIC,
-	M_SCROLL6, M_SCROLL8, M_SCROLL10, M_SCROLL12
+	M_BOOKMARK, M_BOOKMARKS, M_SAVEPIC, M_SETTINGS
 };
 
 #define TEST_HOME	"file:///usr/share/nugsurf-test/index.html"
 
+#define SW_W		220
+#define SW_H		148
+#define SW_OK_X		(SW_W - 88)
+#define SW_CANCEL_X	(SW_W - 176)
+#define SW_BTN_Y	(SW_H - 28)
+#define SW_BTN_W	76
+#define SW_BTN_H	18
+#define SW_ROW0		36
+
 static int win = -1, W, H, FW = 6, FH = 13;
+static int swin = -1;			/* Settings window */
+static int sw_pick;			/* scroll lines while editing */
+static int sw_held = -1;		/* 0 Cancel, 1 OK, else -1 */
 static int chrome_top = 17;		/* one mono row + 2 px pad (set after FH known) */
 static int chrome_bot = 15;		/* status + own grow box (NUG_OWN_GROW) */
 static char addr_buf[ADDR_MAX];
@@ -596,6 +607,151 @@ static void save_picture(int i)
 	(void)req;
 }
 
+static const int sw_opts[] = { 6, 8, 10, 12 };
+
+static void sw_draw_btn(int which, int on)
+{
+	int x = which ? SW_OK_X : SW_CANCEL_X;
+	const char *lab = which ? "OK" : "Cancel";
+	int tw, y = SW_BTN_Y;
+
+	nug_fill(swin, x - 2, y - 2, x + SW_BTN_W + 2, y + SW_BTN_H + 2, NUG_WHITE);
+	nug_fill(swin, x, y, x + SW_BTN_W, y + SW_BTN_H, on ? NUG_BLACK : NUG_WHITE);
+	nug_frame(swin, x, y, x + SW_BTN_W, y + SW_BTN_H);
+	if (which) {
+		nug_frame(swin, x - 2, y - 2, x + SW_BTN_W + 2, y + SW_BTN_H + 2);
+	}
+	tw = nug_text_w(NUG_SYSTEM, lab, (int)strlen(lab));
+	nug_text(swin, x + (SW_BTN_W - tw) / 2, y + (SW_BTN_H - nug_font_h(NUG_SYSTEM)) / 2,
+		 NUG_SYSTEM, on ? NUG_TEXT_WHITE : NUG_TEXT_BLACK, lab, (int)strlen(lab));
+}
+
+static void sw_draw(void)
+{
+	int i, y, sfh = nug_font_h(NUG_SYSTEM);
+	char line[40];
+
+	if (swin < 0)
+		return;
+	nug_fill(swin, 0, 0, SW_W, SW_H, NUG_WHITE);
+	nug_text(swin, 12, 10, NUG_SYSTEM, NUG_TEXT_BLACK, "Scroll speed", 12);
+	nug_text(swin, 12, 10 + sfh + 2, NUG_SYSTEM, NUG_TEXT_BLACK,
+		 "Lines per click / wheel:", 24);
+	for (i = 0; i < 4; i++) {
+		y = SW_ROW0 + i * (sfh + 4);
+		nug_frame(swin, 14, y + 1, 26, y + 13);
+		if (sw_pick == sw_opts[i]) {
+			nug_fill(swin, 17, y + 4, 23, y + 10, NUG_BLACK);
+		}
+		snprintf(line, sizeof(line), "%d lines", sw_opts[i]);
+		nug_text(swin, 34, y + 1, NUG_SYSTEM, NUG_TEXT_BLACK, line, (int)strlen(line));
+	}
+	sw_draw_btn(0, sw_held == 0);
+	sw_draw_btn(1, sw_held == 1);
+}
+
+static void settings_close(void)
+{
+	if (swin >= 0)
+		nug_close(swin);
+	swin = -1;
+	sw_held = -1;
+}
+
+static void settings_open(void)
+{
+	if (swin >= 0)
+		return;
+	sw_pick = prefs.scroll_lines;
+	if (sw_pick != 6 && sw_pick != 8 && sw_pick != 10 && sw_pick != 12)
+		sw_pick = SCROLL_LINES_DEF;
+	sw_held = -1;
+	swin = nug_window(SW_W, SW_H, NUG_REDRAWS, "nugsurf Settings");
+	if (swin < 0) {
+		set_status("Too many windows: close one first.");
+		draw_chrome();
+		return;
+	}
+	sw_draw();
+}
+
+static void settings_apply(void)
+{
+	prefs.scroll_lines = sw_pick;
+	if (prefs_save(&prefs) < 0)
+		set_status("Couldn't save settings (is Home mounted?).");
+	else {
+		char s[48];
+
+		snprintf(s, sizeof(s), "Scroll speed: %d lines.", prefs.scroll_lines);
+		set_status(s);
+	}
+	draw_chrome();
+	settings_close();
+}
+
+static int settings_event(struct nug_event *e)
+{
+	int i, sfh, y;
+
+	if (swin < 0 || e->win != swin)
+		return 0;
+	switch (e->type) {
+	case NUG_EXPOSE:
+		sw_draw();
+		return 1;
+	case NUG_CLOSED:
+		settings_close();
+		return 1;
+	case NUG_KEY:
+		if (e->n == 1 && e->key[0] == 27) {
+			settings_close();
+			return 1;
+		}
+		if (e->n == 1 && (e->key[0] == '\r' || e->key[0] == '\n')) {
+			settings_apply();
+			return 1;
+		}
+		return 1;
+	case NUG_DOWN:
+		sfh = nug_font_h(NUG_SYSTEM);
+		for (i = 0; i < 4; i++) {
+			y = SW_ROW0 + i * (sfh + 4);
+			if (e->y >= y && e->y < y + sfh + 4 && e->x >= 12 && e->x < SW_W - 12) {
+				sw_pick = sw_opts[i];
+				sw_draw();
+				return 1;
+			}
+		}
+		if (e->y >= SW_BTN_Y && e->y < SW_BTN_Y + SW_BTN_H) {
+			if (e->x >= SW_CANCEL_X && e->x < SW_CANCEL_X + SW_BTN_W)
+				sw_held = 0;
+			else if (e->x >= SW_OK_X && e->x < SW_OK_X + SW_BTN_W)
+				sw_held = 1;
+			else
+				sw_held = -1;
+			if (sw_held >= 0)
+				sw_draw();
+		}
+		return 1;
+	case NUG_UP:
+		if (sw_held == 0) {
+			sw_held = -1;
+			settings_close();
+		} else if (sw_held == 1) {
+			sw_held = -1;
+			settings_apply();
+		}
+		return 1;
+	case NUG_DRAG:
+		return 1;
+	case NUG_MENU:
+		return 0;		/* let the main loop handle menu ids */
+	default:
+		return 1;
+	}
+}
+
 int main(void)
 {
 	struct nug_event e;
@@ -619,8 +775,10 @@ int main(void)
 		 "Cmd-L: address or search. Cmd-[ / ]: back and forward.\n"
 		 "Cmd-D: bookmark; Cmd-B: bookmarks. Esc stops.\n"
 		 "Cmd-T: on-disk test pages (no network).\n"
-		 "Settings: scrollbar arrow speed (~/.config/nugsurf).\n"
+		 "nugsurf > Settings: scrollbar arrow speed.\n"
 		 "Pictures open in their own windows (up to four).");
+
+	nug_item(NUG_APP, "Settings...", M_SETTINGS, 0);
 
 	nug_item(NUG_FILE, "Stop", M_STOP, 0);
 	nug_item(NUG_FILE, "-", 0, 0);
@@ -638,19 +796,6 @@ int main(void)
 	m_bm = nug_menu("Bookmarks");
 	nug_item(m_bm, "Bookmark This Page", M_BOOKMARK, 'D');
 	nug_item(m_bm, "Show Bookmarks", M_BOOKMARKS, 'B');
-
-	{
-		int m_set = nug_menu("Settings");
-
-		nug_item(m_set, "Scroll 6 lines", M_SCROLL6, 0);
-		nug_item(m_set, "Scroll 8 lines", M_SCROLL8, 0);
-		nug_item(m_set, "Scroll 10 lines", M_SCROLL10, 0);
-		nug_item(m_set, "Scroll 12 lines", M_SCROLL12, 0);
-		nug_item_check(M_SCROLL6, prefs.scroll_lines == 6);
-		nug_item_check(M_SCROLL8, prefs.scroll_lines == 8);
-		nug_item_check(M_SCROLL10, prefs.scroll_lines == 10);
-		nug_item_check(M_SCROLL12, prefs.scroll_lines == 12);
-	}
 
 	W = nug_screen_w > 480 ? 420 : nug_screen_w - 40;
 	H = nug_screen_h > 300 ? 280 : nug_screen_h - 60;
@@ -671,6 +816,8 @@ int main(void)
 	while (nug_event(&e, -1) > 0) {
 		int pi;
 
+		if (settings_event(&e))
+			continue;
 		if ((pi = pic_index_for_win(e.win)) >= 0) {
 			if (e.type == NUG_CLOSED) {
 				close_pic(pi);
@@ -772,10 +919,11 @@ int main(void)
 				break;
 			}
 			if (e.n == 3 && e.key[0] == 27 && e.key[1] == '[') {
+				/* arrows and mouse wheel (host sends the same) */
 				if (e.key[2] == 'A')
-					scroll_by(-1);
+					scroll_by(-prefs.scroll_lines);
 				else if (e.key[2] == 'B')
-					scroll_by(1);
+					scroll_by(prefs.scroll_lines);
 				break;
 			}
 			if (e.n == 1 && e.key[0] == ' ') {
@@ -830,31 +978,13 @@ int main(void)
 			case M_TEST:
 				navigate(TEST_HOME, 1);
 				break;
-			case M_SCROLL6:
-			case M_SCROLL8:
-			case M_SCROLL10:
-			case M_SCROLL12:
-				prefs.scroll_lines = (e.x == M_SCROLL6) ? 6 :
-					(e.x == M_SCROLL8) ? 8 :
-					(e.x == M_SCROLL10) ? 10 : 12;
-				if (prefs_save(&prefs) < 0)
-					set_status("Couldn't save settings (is Home mounted?).");
-				else {
-					char s[48];
-
-					snprintf(s, sizeof(s), "Scroll speed: %d lines.",
-						 prefs.scroll_lines);
-					set_status(s);
-				}
-				nug_item_check(M_SCROLL6, prefs.scroll_lines == 6);
-				nug_item_check(M_SCROLL8, prefs.scroll_lines == 8);
-				nug_item_check(M_SCROLL10, prefs.scroll_lines == 10);
-				nug_item_check(M_SCROLL12, prefs.scroll_lines == 12);
-				draw_chrome();
+			case M_SETTINGS:
+				settings_open();
 				break;
 			}
 			break;
 		case NUG_CLOSED:
+			settings_close();
 			while (npics)
 				close_pic(0);
 			return 0;
