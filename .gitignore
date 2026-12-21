@@ -1,1 +1,17 @@
-nugsurf
+# Compiled binaries & debug symbols
+/nugsurf
+/nugsurf-*
+*.gdb
+*.elf
+*.flt
+
+# Build objects & intermediates
+*.o
+*.obj
+*.a
+*.so
+*.d
+*.map
+*.bin
+*.dsk
+*.hda
