@@ -6,7 +6,7 @@ HDA_OUT     := $(abspath $(NUGGET_DIR))/floppy/HD00_nugget_linux_radius.hda
 APP_SRCS := src/nugsurf.c src/http.c src/html.c src/bookmarks.c src/prefs.c src/img.c src/picojpeg.c
 APP_HDRS := src/http.h src/html.h src/bookmarks.h src/prefs.h src/img.h src/picojpeg.h
 
-.PHONY: all radius app 68000 hda clean testserve
+.PHONY: all radius app 68000 68020 both hda clean testserve
 
 all: hda
 
@@ -51,7 +51,9 @@ hda: nugsurf
 	  python3 -I mkhda.py nugget-68k-radius-hd.dsk build/scsidrvr.bin HD00_nugget_linux_radius.hda
 	ls -lh "$(HDA_OUT)"
 
-68000: $(APP_SRCS) $(APP_HDRS)
+68000: nugsurf-68000
+
+nugsurf-68000: $(APP_SRCS) $(APP_HDRS)
 	docker run --rm -v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work \
 	  -v "$(abspath $(NUGGET_DIR))/userland":/userland:ro \
 	  -v "$(SRC_VOL)":/src:ro \
@@ -61,8 +63,13 @@ hda: nugsurf
 	  macplus-build bash -c '\
 	    set -e; \
 	    mkdir -p /tmp/inc && /userland/nugdesk-fonts.sh /tmp/inc; \
-	    /userland/nugapp/build-app.sh /app/nugsurf $(addprefix /app/,$(APP_SRCS))'
-	ls -l nugsurf
+	    /userland/nugapp/build-app.sh /app/nugsurf-68000 $(addprefix /app/,$(APP_SRCS))'
+	ls -l nugsurf-68000
+
+68020: nugsurf
+	cp -f nugsurf nugsurf-68020
+
+both: 68000 68020
 
 # Serve testdata/ on the LAN (default port 8080) for the SE to open in nugsurf
 testserve:
