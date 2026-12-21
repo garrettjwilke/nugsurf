@@ -228,37 +228,56 @@ static void update_pointers(void)
 	nug_pointer_areas(win, areas, n);
 }
 
-static void draw_page(void)
+static int cell_is_link(int li, int x)
 {
-	int rows = content_rows(), i, y;
+	int link;
 
-	nug_fill(win, 0, chrome_top, W - SBW, H - chrome_bot, NUG_WHITE);
-	for (i = 0; i < rows; i++) {
+	for (link = 0; link < page.nlinks; link++) {
+		struct html_link *L = &page.links[link];
+
+		if (L->line == li && x >= L->x0 && x < L->x1)
+			return 1;
+	}
+	return 0;
+}
+
+static void draw_page_rows(int r0, int r1)
+{
+	int i, y;
+
+	if (r0 >= r1)
+		return;
+	nug_fill(win, 0, chrome_top + r0 * FH, W - SBW, chrome_top + r1 * FH, NUG_WHITE);
+	for (i = r0; i < r1; i++) {
 		int li = top_line + i;
 		const char *s;
-		int n, x, link;
+		int n, x = 0;
 
 		if (li >= page.nlines)
 			break;
 		s = page.lines[li];
 		n = (int)strlen(s);
 		y = chrome_top + i * FH;
-		/* draw with underline-ish inverse for link cells */
-		for (x = 0; x < n; x++) {
-			char c = s[x];
-			int col = NUG_CELLS;
+		while (x < n) {
+			int is_lk = cell_is_link(li, x);
+			int x0 = x++;
 
-			for (link = 0; link < page.nlinks; link++) {
-				struct html_link *L = &page.links[link];
-
-				if (L->line == li && x >= L->x0 && x < L->x1) {
-					col = NUG_CELLS_INVERSE;
-					break;
-				}
-			}
-			nug_text(win, 4 + x * FW, y, NUG_MONO, col, &c, 1);
+			while (x < n && cell_is_link(li, x) == is_lk)
+				x++;
+			nug_text(win, 4 + x0 * FW, y, NUG_MONO,
+				 is_lk ? NUG_CELLS_INVERSE : NUG_CELLS, s + x0, x - x0);
 		}
 	}
+}
+
+static void draw_page(void)
+{
+	int rows = content_rows();
+	int bot = chrome_top + rows * FH;
+
+	draw_page_rows(0, rows);
+	if (bot < H - chrome_bot)
+		nug_fill(win, 0, bot, W - SBW, H - chrome_bot, NUG_WHITE);
 	draw_scrollbar();
 	update_pointers();
 }
@@ -548,7 +567,7 @@ static int hit_link(int x, int y, char *url_out, int url_max)
 
 static void scroll_by(int delta)
 {
-	int rows = content_rows(), max_top;
+	int rows = content_rows(), max_top, old_top = top_line, d;
 
 	max_top = page.nlines > rows ? page.nlines - rows : 0;
 	top_line += delta;
@@ -556,6 +575,19 @@ static void scroll_by(int delta)
 		top_line = 0;
 	if (top_line > max_top)
 		top_line = max_top;
+	d = top_line - old_top;
+	if (d == 0)
+		return;
+	if (d > -rows && d < rows) {
+		nug_scroll(win, 0, chrome_top, W - SBW, chrome_top + rows * FH, 0, -d * FH);
+		if (d > 0)
+			draw_page_rows(rows - d, rows);
+		else
+			draw_page_rows(0, -d);
+		draw_scrollbar();
+		update_pointers();
+		return;
+	}
 	draw_page();
 }
 

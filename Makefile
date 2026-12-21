@@ -4,7 +4,8 @@ PY          := $(if $(wildcard $(NUGGET_DIR)/.venv/bin/python3),$(abspath $(NUGG
 HDA_OUT     := $(abspath $(NUGGET_DIR))/floppy/HD00_nugget_linux_radius.hda
 
 APP_SRCS := src/nugsurf.c src/http.c src/html.c src/bookmarks.c src/prefs.c src/img.c src/picojpeg.c
-APP_HDRS := src/http.h src/html.h src/bookmarks.h src/prefs.h src/img.h src/picojpeg.h
+APP_HDRS := src/http.h src/html.h src/bookmarks.h src/prefs.h src/img.h src/picojpeg.h \
+            $(NUGGET_DIR)/userland/nugapp/nugapp.c $(NUGGET_DIR)/userland/nugapp/nugapp.h $(NUGGET_DIR)/userland/nugapp/nugproto.h
 
 .PHONY: all radius app 68000 68020 both hda clean testserve
 
