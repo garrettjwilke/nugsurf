@@ -290,13 +290,13 @@ static void draw_tb_btn(int idx)
 		return;
 	}
 	if (idx == TB_BACK)
-		ic = &icon_back;
+		ic = &icon_arrow_left;
 	else if (idx == TB_FWD)
-		ic = &icon_forward;
+		ic = &icon_arrow_right;
 	else if (idx == TB_RELOAD)
 		ic = &icon_reload;
 	else if (idx == TB_STOP)
-		ic = &icon_stop;
+		ic = &icon_close;
 	else if (idx == TB_HOME)
 		ic = &icon_home;
 	nug_icon_btn(win, x, y, TB_BTN_W, h, ic, down, en);
@@ -2258,8 +2258,20 @@ int main(void)
 					nug_context_item("Open Image in Window", M_CTX_OPENIMG);
 					nug_context_item("Save Image As...", M_CTX_SAVEIMG);
 					nug_context_show();
+					break;
 				}
 			}
+			/* Right-click anywhere else on the page */
+			nug_context_clear();
+			if (hist_i > 0)
+				nug_context_item("Back", M_BACK);
+			if (hist_i + 1 < hist_n)
+				nug_context_item("Forward", M_FORWARD);
+			nug_context_item("Reload", M_RELOAD);
+			nug_context_item("-", 0);
+			nug_context_item("Bookmark This Page", M_BOOKMARK);
+			nug_context_item("Save Page As...", M_SAVEPAGE);
+			nug_context_show();
 			break;
 
 		case NUG_KEY:
