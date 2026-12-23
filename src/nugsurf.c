@@ -507,7 +507,8 @@ static void update_pointers(void)
 			r1 = rows;
 		areas[n * 5 + 0] = (short)(cx0 + 4);
 		areas[n * 5 + 1] = (short)(chrome_top + r0 * FH);
-		areas[n * 5 + 2] = (short)(cx0 + 4 + (I->state == IMG_LOADED ? I->pic.w : 80));
+		areas[n * 5 + 2] = (short)(cx0 + 4 + (I->state == IMG_LOADED && I->pic.w > 0 ?
+						      I->pic.w : (I->box_w > 0 ? I->box_w : 80)));
 		areas[n * 5 + 3] = (short)(chrome_top + r1 * FH);
 		areas[n * 5 + 4] = NUG_PTR_HAND;
 		n++;
@@ -658,6 +659,79 @@ static void draw_ctrl(int ci, int cx0, int y)
 	}
 }
 
+static void draw_img_box(int idx, int cx0, int cx1, int vp_y0, int vp_y1)
+{
+	struct html_img *I = &page.imgs[idx];
+	int max_w = cx1 - (cx0 + 4);
+	int img_y0 = chrome_top + (I->line - top_line) * FH;
+	int img_y1, vis_y0, vis_y1, draw_w;
+
+	if (max_w <= 0)
+		return;
+	if (I->state == IMG_LOADED && I->pic.bits && I->pic.w > 0 && I->pic.h > 0) {
+		int src_y, vis_h, stride_w;
+
+		img_y1 = img_y0 + I->pic.h;
+		if (img_y1 <= vp_y0 || img_y0 >= vp_y1)
+			return;
+		vis_y0 = img_y0 > vp_y0 ? img_y0 : vp_y0;
+		vis_y1 = img_y1 < vp_y1 ? img_y1 : vp_y1;
+		src_y = vis_y0 - img_y0;
+		vis_h = vis_y1 - vis_y0;
+		draw_w = I->pic.w < max_w ? I->pic.w : max_w;
+		if (vis_h <= 0 || draw_w <= 0)
+			return;
+		stride_w = (I->pic.w + 15) / 16;
+		nug_bits_stride(win, cx0 + 4, vis_y0, draw_w, vis_h,
+				(const unsigned short *)I->pic.bits + src_y * stride_w,
+				stride_w, NUG_COPY);
+		return;
+	}
+
+	/* Placeholder box for IMG_PENDING or IMG_FAILED */
+	{
+		int bw = (I->box_w > 0 ? I->box_w : 80);
+		int bh = (I->box_h > 0 ? I->box_h : I->nlines * FH);
+		int x0 = cx0 + 4, x1, ty;
+		char lab[64];
+		int ln, maxn;
+
+		if (bw > max_w)
+			bw = max_w;
+		if (bh > I->nlines * FH)
+			bh = I->nlines * FH;
+		if (bw < 4 || bh < 4)
+			return;
+		x1 = x0 + bw;
+		img_y1 = img_y0 + bh;
+		if (img_y1 <= vp_y0 || img_y0 >= vp_y1)
+			return;
+		vis_y0 = img_y0 > vp_y0 ? img_y0 : vp_y0;
+		vis_y1 = img_y1 < vp_y1 ? img_y1 : vp_y1;
+
+		/* Clipped 1px black frame */
+		if (img_y0 >= vp_y0 && img_y0 < vp_y1)
+			nug_fill(win, x0, img_y0, x1, img_y0 + 1, NUG_BLACK);
+		if (img_y1 - 1 >= vp_y0 && img_y1 - 1 < vp_y1)
+			nug_fill(win, x0, img_y1 - 1, x1, img_y1, NUG_BLACK);
+		nug_fill(win, x0, vis_y0, x0 + 1, vis_y1, NUG_BLACK);
+		nug_fill(win, x1 - 1, vis_y0, x1, vis_y1, NUG_BLACK);
+
+		/* Centered [alt] label inside the box if it fits */
+		ty = img_y0 + (bh - FH) / 2;
+		if (ty >= vp_y0 && ty + FH <= vp_y1 && bw > FW + 6) {
+			snprintf(lab, sizeof(lab), "[%s]", I->alt[0] ? I->alt : "image");
+			ln = (int)strlen(lab);
+			maxn = (bw - 6) / FW;
+			if (ln > maxn)
+				ln = maxn;
+			if (ln > 0)
+				nug_text(win, x0 + (bw - ln * FW) / 2, ty,
+					 NUG_MONO, NUG_CELLS, lab, ln);
+		}
+	}
+}
+
 static void draw_page_rows(int r0, int r1)
 {
 	int cx0 = content_x0(), cx1 = content_x1() - SBW;
@@ -718,34 +792,13 @@ static void draw_page_rows(int r0, int r1)
 		}
 	}
 
-	/* Inline decoded images intersecting [r0, r1) */
+	/* Inline images (decoded bitmaps or framed placeholders) intersecting [r0, r1) */
 	{
 		int vp_y0 = chrome_top + r0 * FH;
 		int vp_y1 = chrome_top + r1 * FH;
-		int max_w = cx1 - (cx0 + 4);
 
-		for (i = 0; i < page.nimgs; i++) {
-			struct html_img *I = &page.imgs[i];
-			int img_y0, img_y1, vis_y0, vis_y1, src_y, vis_h, draw_w, stride_w;
-
-			if (I->state != IMG_LOADED || !I->pic.bits || I->pic.w <= 0 || I->pic.h <= 0)
-				continue;
-			img_y0 = chrome_top + (I->line - top_line) * FH;
-			img_y1 = img_y0 + I->pic.h;
-			if (img_y1 <= vp_y0 || img_y0 >= vp_y1)
-				continue;
-			vis_y0 = img_y0 > vp_y0 ? img_y0 : vp_y0;
-			vis_y1 = img_y1 < vp_y1 ? img_y1 : vp_y1;
-			src_y = vis_y0 - img_y0;
-			vis_h = vis_y1 - vis_y0;
-			draw_w = I->pic.w < max_w ? I->pic.w : max_w;
-			if (vis_h <= 0 || draw_w <= 0)
-				continue;
-			stride_w = (I->pic.w + 15) / 16;
-			nug_bits_stride(win, cx0 + 4, vis_y0, draw_w, vis_h,
-					(const unsigned short *)I->pic.bits + src_y * stride_w,
-					stride_w, NUG_COPY);
-		}
+		for (i = 0; i < page.nimgs; i++)
+			draw_img_box(i, cx0, cx1, vp_y0, vp_y1);
 	}
 }
 
@@ -772,7 +825,28 @@ static void draw_all(void)
 
 /* ---- Inline image loader ---- */
 
-static void load_inline_images(void)
+static void paint_img_in_place(int idx)
+{
+	int rows = content_rows();
+	int cx0 = content_x0(), cx1 = content_x1() - SBW;
+	struct html_img *I = &page.imgs[idx];
+	int vp_y0 = chrome_top, vp_y1 = chrome_top + rows * FH;
+	int img_y0 = chrome_top + (I->line - top_line) * FH;
+	int clear_h = I->nlines * FH;
+	int vis_y0, vis_y1;
+
+	if (img_y0 + clear_h <= vp_y0 || img_y0 >= vp_y1 || cx1 <= cx0)
+		return;
+	vis_y0 = img_y0 > vp_y0 ? img_y0 : vp_y0;
+	vis_y1 = img_y0 + clear_h < vp_y1 ? img_y0 + clear_h : vp_y1;
+	nug_update_begin(win, cx0, vis_y0, cx1, vis_y1);
+	nug_fill(win, cx0, vis_y0, cx1, vis_y1, NUG_WHITE);
+	draw_img_box(idx, cx0, cx1, vis_y0, vis_y1);
+	nug_update_end();
+	nug_show();
+}
+
+static void load_inline_images(int progressive)
 {
 	int max_w = (content_x1() - content_x0()) - SBW - 12;
 	int i, ram_used = 0;
@@ -819,13 +893,27 @@ static void load_inline_images(void)
 		}
 		free(body);
 		I->state = IMG_LOADED;
+		I->box_w = I->pic.w;
+		I->box_h = I->pic.h;
 		ram_used += ((I->pic.w + 15) / 16) * 2 * I->pic.h;
 		{
 			int need_lines = (I->pic.h + FH - 1) / FH;
+			int extra = 0;
 
 			if (need_lines < 1)
 				need_lines = 1;
-			html_img_set_lines(&page, i, need_lines);
+			if (need_lines > I->nlines)
+				extra = html_img_set_lines(&page, i, need_lines);
+			if (extra > 0 && I->line < top_line)
+				top_line += extra;
+			if (progressive) {
+				if (extra > 0) {
+					draw_page();
+					nug_show();
+				} else {
+					paint_img_in_place(i);
+				}
+			}
 		}
 	}
 }
@@ -908,7 +996,7 @@ static void reflow_page_ex(int full_chrome)
 		for (j = 0; j < nstash; j++)
 			img_free(&stash[j].pic);
 		if (need_load && prefs.inline_imgs)
-			load_inline_images();
+			load_inline_images(0);
 	}
 	rows = content_rows();
 	max_top = page.nlines > rows ? page.nlines - rows : 0;
@@ -1506,8 +1594,8 @@ static void handle_response(unsigned char *body, int blen, const struct http_inf
 		draw_all();
 		if (!is_plain && prefs.inline_imgs && page.nimgs > 0) {
 			nug_wait_ready();
-			load_inline_images();
-			draw_page();
+			load_inline_images(1);
+			update_pointers();
 		}
 	}
 }
@@ -1766,7 +1854,8 @@ static int hit_img(int x, int y)
 	li = top_line + (y - chrome_top) / FH;
 	for (i = 0; i < page.nimgs; i++) {
 		struct html_img *I = &page.imgs[i];
-		int iw = (I->state == IMG_LOADED && I->pic.w > 0) ? I->pic.w : 120;
+		int iw = (I->state == IMG_LOADED && I->pic.w > 0) ?
+			I->pic.w : (I->box_w > 0 ? I->box_w : 120);
 
 		if (li >= I->line && li < I->line + I->nlines && x >= cx0 + 4 && x < cx0 + 4 + iw)
 			return i;

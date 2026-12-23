@@ -427,6 +427,27 @@ static void attr_get(const char *tag, const char *name, char *out, int outmax)
 	}
 }
 
+static int parse_img_dim(const char *s)
+{
+	int v = 0;
+
+	if (!s || !s[0])
+		return 0;
+	while (*s == ' ' || *s == '\t')
+		s++;
+	if (!isdigit((unsigned char)*s))
+		return 0;
+	while (isdigit((unsigned char)*s)) {
+		v = v * 10 + (*s - '0');
+		if (v > 4096)
+			v = 4096;
+		s++;
+	}
+	if (*s == '%')
+		return 0;
+	return v;
+}
+
 static void add_link(struct html_page *p, const char *url, int line, int x0, int x1)
 {
 	struct html_link *L;
@@ -826,10 +847,13 @@ int html_parse(struct html_page *p, const char *html, int cols, const char *base
 
 			/* ---- Images ---- */
 			if (tag_is(tag, "img")) {
-				char mark[64], alt[48];
+				char alt[48], ws[16], hs[16];
+				int aw, ah, bw, bh, max_w, max_h = 260, nlines, k;
 
 				attr_get(tag, "src", href, sizeof(href));
 				attr_get(tag, "alt", alt, sizeof(alt));
+				attr_get(tag, "width", ws, sizeof(ws));
+				attr_get(tag, "height", hs, sizeof(hs));
 				http_resolve_url(abs, sizeof(abs), href, base_url);
 				if (abs[0] && p->nimgs < HTML_MAX_IMGS) {
 					struct html_img *I = &p->imgs[p->nimgs++];
@@ -839,12 +863,51 @@ int html_parse(struct html_page *p, const char *html, int cols, const char *base
 					if (in_a && a_url[0])
 						snprintf(I->href, sizeof(I->href), "%s", a_url);
 					snprintf(I->alt, sizeof(I->alt), "%s", alt[0] ? alt : "image");
+
+					max_w = cols * 6 - 4;
+					if (max_w < 32)
+						max_w = 32;
+					aw = parse_img_dim(ws);
+					ah = parse_img_dim(hs);
+					if (aw > 0 && ah > 0) {
+						bw = aw;
+						bh = ah;
+						if (bw > max_w) {
+							bh = (int)((long)bh * max_w / bw);
+							bw = max_w;
+						}
+						if (bh > max_h) {
+							bw = (int)((long)bw * max_h / bh);
+							bh = max_h;
+						}
+					} else if (ah > 0) {
+						bh = ah > max_h ? max_h : ah;
+						bw = ah > max_w ? max_w : ah;
+					} else if (aw > 0) {
+						bw = aw > max_w ? max_w : aw;
+						bh = (bw * 3) / 4;
+						if (bh > max_h)
+							bh = max_h;
+					} else {
+						bw = max_w < 120 ? max_w : 120;
+						bh = 78;
+					}
+					if (bw < 16)
+						bw = 16;
+					if (bh < 13)
+						bh = 13;
+					nlines = (bh + 12) / 13;
+					if (nlines < 1)
+						nlines = 1;
+
 					line_break(p, buf, &len, cols, lstyle);
 					I->line = p->nlines;
-					I->nlines = 1;
+					I->nlines = nlines;
+					I->box_w = bw;
+					I->box_h = bh;
 					I->state = IMG_PENDING;
-					snprintf(mark, sizeof(mark), "[%s]", I->alt);
-					add_line(p, mark, (int)strlen(mark));
+					for (k = 0; k < nlines; k++)
+						add_line(p, "", 0);
 				}
 				continue;
 			}

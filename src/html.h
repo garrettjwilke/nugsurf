@@ -48,7 +48,8 @@ struct html_img {
 	char href[256];		/* enclosing <a href>, if any */
 	char alt[48];
 	int line;		/* top layout line index */
-	int nlines;		/* reserved line rows (1 until decoded) */
+	int nlines;		/* reserved line rows */
+	int box_w, box_h;	/* reserved display box in pixels */
 	int state;		/* IMG_PENDING / IMG_LOADED / IMG_FAILED */
 	struct pic pic;		/* decoded 1-bit bitmap when IMG_LOADED */
 };
