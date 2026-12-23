@@ -18,6 +18,7 @@ static void free_lines(struct html_page *p)
 	free(p->lstyle);
 	p->lstyle = NULL;
 	p->nlines = 0;
+	p->lines_cap = 0;
 }
 
 void html_free(struct html_page *p)
@@ -38,21 +39,39 @@ void html_free(struct html_page *p)
 	p->nctrls = 0;
 }
 
-static int add_line_styled(struct html_page *p, const char *s, int n, unsigned char style)
+static int ensure_lines_cap(struct html_page *p, int need)
 {
-	char *c, **nl;
+	int cap;
+	char **nl;
 	unsigned char *ns;
 
-	if (p->nlines >= HTML_MAX_LINES)
-		return -1;
-	nl = realloc(p->lines, (size_t)(p->nlines + 1) * sizeof(char *));
+	if (need <= p->lines_cap)
+		return 0;
+	cap = p->lines_cap ? p->lines_cap : 64;
+	while (cap < need)
+		cap *= 2;
+	if (cap > HTML_MAX_LINES)
+		cap = HTML_MAX_LINES;
+	nl = realloc(p->lines, (size_t)cap * sizeof(char *));
 	if (!nl)
 		return -1;
 	p->lines = nl;
-	ns = realloc(p->lstyle, (size_t)(p->nlines + 1));
+	ns = realloc(p->lstyle, (size_t)cap);
 	if (!ns)
 		return -1;
 	p->lstyle = ns;
+	p->lines_cap = cap;
+	return 0;
+}
+
+static int add_line_styled(struct html_page *p, const char *s, int n, unsigned char style)
+{
+	char *c;
+
+	if (p->nlines >= HTML_MAX_LINES)
+		return -1;
+	if (ensure_lines_cap(p, p->nlines + 1) < 0)
+		return -1;
 	c = malloc((size_t)n + 1);
 	if (!c)
 		return -1;
@@ -72,8 +91,6 @@ static int add_line(struct html_page *p, const char *s, int n)
 int html_img_set_lines(struct html_page *p, int img_idx, int total_lines)
 {
 	int cur, extra, pos, i;
-	char **nl;
-	unsigned char *ns;
 
 	if (img_idx < 0 || img_idx >= p->nimgs || total_lines < 1)
 		return 0;
@@ -89,14 +106,8 @@ int html_img_set_lines(struct html_page *p, int img_idx, int total_lines)
 	pos = p->imgs[img_idx].line + cur;
 	if (pos > p->nlines)
 		pos = p->nlines;
-	nl = realloc(p->lines, (size_t)(p->nlines + extra) * sizeof(char *));
-	if (!nl)
+	if (ensure_lines_cap(p, p->nlines + extra) < 0)
 		return -1;
-	p->lines = nl;
-	ns = realloc(p->lstyle, (size_t)(p->nlines + extra));
-	if (!ns)
-		return -1;
-	p->lstyle = ns;
 
 	memmove(&p->lines[pos + extra], &p->lines[pos], (size_t)(p->nlines - pos) * sizeof(char *));
 	memmove(&p->lstyle[pos + extra], &p->lstyle[pos], (size_t)(p->nlines - pos));
@@ -144,6 +155,19 @@ void html_form_reset(struct html_page *p, int form_idx)
 static int decode_entities(const char *src, int slen, char *dst, int dmax)
 {
 	int i = 0, o = 0;
+
+	if (dmax <= 1) {
+		if (dmax == 1)
+			dst[0] = 0;
+		return 0;
+	}
+	if (!memchr(src, '&', (size_t)slen)) {
+		int n = slen < dmax - 1 ? slen : dmax - 1;
+
+		memcpy(dst, src, (size_t)n);
+		dst[n] = 0;
+		return n;
+	}
 
 	while (i < slen && o < dmax - 1) {
 		if (src[i] == '&') {

@@ -120,32 +120,12 @@ static int gray_to_pic(const unsigned char *gray, int rw, int rh,
 		return -1;
 	}
 
-	/* Classic Macintosh Atkinson dithering (6/8 error diffusion) */
-	for (y = 0; y < dh; y++) {
-		for (x = 0; x < dw; x++) {
-			int idx = y * dw + x;
-			int old = work[idx];
-			int nw = old < 128 ? 0 : 255;
-			int e = (old - nw) / 8;
+	/* Classic Macintosh Atkinson dithering (6/8 error diffusion, 68k ASM) */
+	{
+		extern void surf_dither_atkinson_asm(short *work, unsigned char *bits,
+						     long dw, long dh, long stride);
 
-			if (nw == 0)
-				out->bits[y * stride + (x >> 3)] |= (unsigned char)(0x80 >> (x & 7));
-			if (e != 0) {
-				if (x + 1 < dw)
-					work[idx + 1] += (short)e;
-				if (x + 2 < dw)
-					work[idx + 2] += (short)e;
-				if (y + 1 < dh) {
-					if (x > 0)
-						work[idx + dw - 1] += (short)e;
-					work[idx + dw] += (short)e;
-					if (x + 1 < dw)
-						work[idx + dw + 1] += (short)e;
-				}
-				if (y + 2 < dh)
-					work[idx + dw * 2] += (short)e;
-			}
-		}
+		surf_dither_atkinson_asm(work, out->bits, dw, dh, stride);
 	}
 	free(work);
 	return 0;

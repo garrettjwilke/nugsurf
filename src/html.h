@@ -85,6 +85,7 @@ struct html_page {
 	char **lines;		/* nlines malloc'd strings */
 	unsigned char *lstyle;	/* HTML_LSTYLE_* per line */
 	int nlines;
+	int lines_cap;
 	struct html_link links[HTML_MAX_LINKS];
 	int nlinks;
 	struct html_img imgs[HTML_MAX_IMGS];
