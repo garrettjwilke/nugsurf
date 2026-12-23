@@ -4,9 +4,16 @@
 #define SCROLL_LINES_MIN	1
 #define SCROLL_LINES_MAX	24
 #define SCROLL_LINES_DEF	8
+#define BM_SIDEBAR_W_MIN	84
+#define BM_SIDEBAR_W_MAX	220
+#define BM_SIDEBAR_W_DEF	128
 
 struct nugsurf_prefs {
 	int scroll_lines;	/* lines per arrow/wheel / scrollbar-arrow click */
+	int https_frogfind;	/* 1 (default): auto-redirect https:// to FrogFind */
+	int inline_imgs;	/* 1 (default): auto-load inline images */
+	int bm_open;		/* 0/1: bookmarks sidebar expanded */
+	int bm_w;		/* bookmarks sidebar width in px */
 };
 
 void prefs_init(struct nugsurf_prefs *p);	/* defaults */

@@ -29,6 +29,10 @@ void prefs_cfg_dir(void)
 void prefs_init(struct nugsurf_prefs *p)
 {
 	p->scroll_lines = SCROLL_LINES_DEF;
+	p->https_frogfind = 1;
+	p->inline_imgs = 1;
+	p->bm_open = 0;
+	p->bm_w = BM_SIDEBAR_W_DEF;
 }
 
 static void clamp(struct nugsurf_prefs *p)
@@ -37,6 +41,13 @@ static void clamp(struct nugsurf_prefs *p)
 		p->scroll_lines = SCROLL_LINES_MIN;
 	if (p->scroll_lines > SCROLL_LINES_MAX)
 		p->scroll_lines = SCROLL_LINES_MAX;
+	p->https_frogfind = p->https_frogfind ? 1 : 0;
+	p->inline_imgs = p->inline_imgs ? 1 : 0;
+	p->bm_open = p->bm_open ? 1 : 0;
+	if (p->bm_w < BM_SIDEBAR_W_MIN)
+		p->bm_w = BM_SIDEBAR_W_MIN;
+	if (p->bm_w > BM_SIDEBAR_W_MAX)
+		p->bm_w = BM_SIDEBAR_W_MAX;
 }
 
 void prefs_load(struct nugsurf_prefs *p)
@@ -63,13 +74,21 @@ void prefs_load(struct nugsurf_prefs *p)
 			e = line + strlen(line);
 		if (strncmp(line, "scroll_lines=", 13) == 0)
 			p->scroll_lines = atoi(line + 13);
+		else if (strncmp(line, "https_frogfind=", 15) == 0)
+			p->https_frogfind = atoi(line + 15);
+		else if (strncmp(line, "inline_imgs=", 12) == 0)
+			p->inline_imgs = atoi(line + 12);
+		else if (strncmp(line, "bm_open=", 8) == 0)
+			p->bm_open = atoi(line + 8);
+		else if (strncmp(line, "bm_w=", 5) == 0)
+			p->bm_w = atoi(line + 5);
 	}
 	clamp(p);
 }
 
 int prefs_save(const struct nugsurf_prefs *p)
 {
-	char buf[128];
+	char buf[256];
 	int fd, n, ok;
 	struct nugsurf_prefs c = *p;
 
@@ -77,7 +96,9 @@ int prefs_save(const struct nugsurf_prefs *p)
 		return -1;
 	prefs_cfg_dir();
 	clamp(&c);
-	n = snprintf(buf, sizeof(buf), "scroll_lines=%d\n", c.scroll_lines);
+	n = snprintf(buf, sizeof(buf),
+		     "scroll_lines=%d\nhttps_frogfind=%d\ninline_imgs=%d\nbm_open=%d\nbm_w=%d\n",
+		     c.scroll_lines, c.https_frogfind, c.inline_imgs, c.bm_open, c.bm_w);
 	fd = open(CFG_PREFS, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0)
 		return -1;

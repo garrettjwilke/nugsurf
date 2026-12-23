@@ -4,16 +4,20 @@
 struct pic {
 	int win;
 	int w, h;			/* pixels */
-	unsigned char *bits;		/* row-major 1bpp, (w+7)/8 bytes per row */
+	unsigned char *bits;		/* row-major 1bpp, ((w+15)/16)*2 bytes per row */
 	char title[48];
 };
 
 #define PIC_MAX	4
 
-/* Decode JPEG bytes to a new 1bpp dithered bitmap (scaled to fit max_w).
- * On success fills *out (bits malloc'd). 0 ok. */
-int img_decode_jpeg(const unsigned char *jpeg, int len, int max_w,
-		    struct pic *out, char *err, int errmax);
+/* 1 if data starts with JPEG, PNG, or GIF magic bytes. */
+int img_is_supported(const unsigned char *data, int len);
+
+/* Decode JPEG, PNG, or GIF bytes to a 1bpp Atkinson-dithered bitmap,
+ * scaled proportionally to fit within max_w (and max_h if > 0).
+ * On success fills *out (bits malloc'd). 0 ok, -1 error. */
+int img_decode(const unsigned char *data, int len, int max_w, int max_h,
+	       struct pic *out, char *err, int errmax);
 
 /* Save MacPaint (.pntg) to path. 0 ok. */
 int img_save_pntg(const struct pic *p, const char *path);
