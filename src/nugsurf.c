@@ -1101,6 +1101,7 @@ static void draw_page_rows(int r0, int r1)
 {
 	int cx0 = content_x0(), cx1 = content_x1() - SBW;
 	int i, y, c, lk_cur = 0;
+	int rich = !prefs.simple_render;
 
 	if (r0 >= r1 || cx1 <= cx0)
 		return;
@@ -1111,12 +1112,21 @@ static void draw_page_rows(int r0, int r1)
 	for (i = r0; i < r1; i++) {
 		int li = top_line + i;
 		const char *s;
-		int n, x = 0, l0, l1;
+		const unsigned char *fm;
+		unsigned char st, base;
+		int n, x = 0, l0, l1, tx;
 
 		if (li >= page.nlines)
 			break;
 		y = body_top() + i * FH;
-		if (page.lstyle && page.lstyle[li] == HTML_LSTYLE_HR) {
+		st = page.lstyle ? page.lstyle[li] : HTML_LSTYLE_NORMAL;
+		base = st & HTML_LSTYLE_MASK;
+
+		/* Continuation row reserved for 2x-tall H1 */
+		if (st & HTML_LFLAG_CONT)
+			continue;
+
+		if (base == HTML_LSTYLE_HR) {
 			nug_fill(win, cx0 + 4, y + FH / 2, cx1 - 4, y + FH / 2 + 1, NUG_BLACK);
 			continue;
 		}
@@ -1127,28 +1137,128 @@ static void draw_page_rows(int r0, int r1)
 			lk_cur++;
 		l1 = lk_cur;
 		s = page.lines[li];
+		fm = page.lfmt ? page.lfmt[li] : NULL;
 		n = (int)strlen(s);
-		if (l0 == l1 || !prefs.underline_links) {
-			if (n > 0)
-				nug_text(win, cx0 + 4, y, NUG_MONO, NUG_CELLS, s, n);
-		} else {
-			while (x < n) {
-				int is_lk = cell_is_link_range(l0, l1, x);
-				int x0 = x++;
+		tx = cx0 + 4;
 
-				while (x < n && cell_is_link_range(l0, l1, x) == is_lk)
-					x++;
-				nug_text(win, cx0 + 4 + x0 * FW, y, NUG_MONO, NUG_CELLS, s + x0, x - x0);
-				if (is_lk) {
-					/* Classic underlined link */
-					nug_fill(win, cx0 + 4 + x0 * FW, y + FH - 1,
-						 cx0 + 4 + x * FW, y + FH, NUG_BLACK);
+		/* Rich headings & block styles */
+		if (rich && base == HTML_LSTYLE_H1 && n > 0) {
+			if (y + 26 <= H - chrome_bot) {
+				int w2 = n * 12;
+
+				if ((st & HTML_LFLAG_CENTER) && l0 == l1 && w2 < (cx1 - cx0 - 8))
+					tx = cx0 + 4 + ((cx1 - cx0 - 8) - w2) / 2;
+				nug_text_styled(win, tx, y, NUG_MONO,
+						NUG_TS_DOUBLE | NUG_TS_BOLD | NUG_TS_UNDER, s, n);
+			} else {
+				int tw = nug_text_w(NUG_SYSTEM, s, n);
+
+				if ((st & HTML_LFLAG_CENTER) && l0 == l1 && tw < (cx1 - cx0 - 8))
+					tx = cx0 + 4 + ((cx1 - cx0 - 8) - tw) / 2;
+				nug_text_styled(win, tx, y, NUG_SYSTEM, NUG_TS_BOLD, s, n);
+			}
+			continue;
+		}
+		if (rich && (base == HTML_LSTYLE_H2 || base == HTML_LSTYLE_H3) && n > 0) {
+			int tw = nug_text_w(NUG_SYSTEM, s, n);
+
+			if ((st & HTML_LFLAG_CENTER) && l0 == l1 && tw < (cx1 - cx0 - 8))
+				tx = cx0 + 4 + ((cx1 - cx0 - 8) - tw) / 2;
+			nug_text_styled(win, tx, y, NUG_SYSTEM, NUG_TS_BOLD, s, n);
+			if (base == HTML_LSTYLE_H2)
+				nug_fill(win, tx, y + FH - 1, tx + tw + 1, y + FH, NUG_BLACK);
+			continue;
+		}
+		if (rich && base == HTML_LSTYLE_H4 && n > 0) {
+			int tw = n * FW;
+
+			if ((st & HTML_LFLAG_CENTER) && l0 == l1 && tw < (cx1 - cx0 - 8))
+				tx = cx0 + 4 + ((cx1 - cx0 - 8) - tw) / 2;
+			nug_text_styled(win, tx, y, NUG_MONO, NUG_TS_BOLD, s, n);
+			continue;
+		}
+		if (rich && base == HTML_LSTYLE_QUOTE)
+			nug_fill(win, cx0 + 6, y, cx0 + 8, y + FH, NUG_BLACK);
+		else if (rich && base == HTML_LSTYLE_PRE)
+			nug_fill(win, cx0 + 4, y, cx0 + 5, y + FH, NUG_BLACK);
+
+		if (rich && (st & HTML_LFLAG_CENTER) && l0 == l1 && n > 0) {
+			int has_ctrl = 0;
+
+			for (c = 0; c < page.nctrls; c++) {
+				if (page.ctrls[c].line == li) {
+					has_ctrl = 1;
+					break;
 				}
 			}
+			if (!has_ctrl && n * FW < (cx1 - cx0 - 8))
+				tx = cx0 + 4 + ((cx1 - cx0 - 8) - n * FW) / 2;
 		}
-		/* Heading accent underline for H1 */
-		if (page.lstyle && page.lstyle[li] == HTML_LSTYLE_H1 && n > 0)
-			nug_fill(win, cx0 + 4, y + FH - 1, cx0 + 4 + n * FW, y + FH, NUG_BLACK);
+
+		if (!rich || (!fm && (l0 == l1 || !prefs.underline_links) && base != HTML_LSTYLE_QUOTE)) {
+			if (l0 == l1 || !prefs.underline_links) {
+				if (n > 0)
+					nug_text(win, tx, y, NUG_MONO, NUG_CELLS, s, n);
+			} else {
+				while (x < n) {
+					int is_lk = cell_is_link_range(l0, l1, x);
+					int x0 = x++;
+
+					while (x < n && cell_is_link_range(l0, l1, x) == is_lk)
+						x++;
+					nug_text(win, tx + x0 * FW, y, NUG_MONO, NUG_CELLS, s + x0, x - x0);
+					if (is_lk)
+						nug_fill(win, tx + x0 * FW, y + FH - 1,
+							 tx + x * FW, y + FH, NUG_BLACK);
+				}
+			}
+		} else {
+			while (x < n) {
+				int is_lk = (l0 < l1 && prefs.underline_links) ? cell_is_link_range(l0, l1, x) : 0;
+				unsigned char f = fm ? fm[x] : 0;
+				int x0 = x++, run_len, px;
+
+				while (x < n) {
+					int lk2 = (l0 < l1 && prefs.underline_links) ? cell_is_link_range(l0, l1, x) : 0;
+					unsigned char f2 = fm ? fm[x] : 0;
+
+					if (lk2 != is_lk || f2 != f)
+						break;
+					x++;
+				}
+				run_len = x - x0;
+				px = tx + x0 * FW;
+				if (base == HTML_LSTYLE_QUOTE && !(f & HTML_FMT_CODE))
+					f |= HTML_FMT_ITALIC;
+				if (f == 0) {
+					nug_text(win, px, y, NUG_MONO, NUG_CELLS, s + x0, run_len);
+				} else {
+					int ts = 0;
+
+					if (f & HTML_FMT_BOLD)   ts |= NUG_TS_BOLD;
+					if (f & HTML_FMT_ITALIC) ts |= NUG_TS_ITALIC;
+					if (f & HTML_FMT_UNDER)  ts |= NUG_TS_UNDER;
+					if (f & HTML_FMT_STRIKE) ts |= NUG_TS_STRIKE;
+					if (f & HTML_FMT_SMALL)  ts |= NUG_TS_SMALL;
+					if (f & HTML_FMT_BIG) {
+						nug_text_styled(win, px, y, NUG_SYSTEM,
+								ts | NUG_TS_BOLD, s + x0, run_len);
+					} else {
+						if (f & HTML_FMT_CODE) {
+							nug_fill(win, px, y, px + run_len * FW, y + 1, NUG_BLACK);
+							nug_fill(win, px, y + FH - 1, px + run_len * FW, y + FH, NUG_BLACK);
+						}
+						nug_text_styled(win, px, y, NUG_MONO, ts, s + x0, run_len);
+					}
+				}
+				if (is_lk)
+					nug_fill(win, px, y + FH - 1, px + run_len * FW, y + FH, NUG_BLACK);
+			}
+		}
+
+		/* Heading accent underline in simple mode for H1 */
+		if (!rich && base == HTML_LSTYLE_H1 && n > 0)
+			nug_fill(win, tx, y + FH - 1, tx + n * FW, y + FH, NUG_BLACK);
 
 		/* Interactive HTML form controls on this line */
 		for (c = 0; c < page.nctrls; c++) {
@@ -2048,7 +2158,7 @@ static void navigate_ex(const char *raw, int push, int use_cache)
 
 	if (strncmp(go, "about:home", 10) == 0) {
 		if (prefs_home_ok()) {
-			home_bundle_extract(HOME_DIR);
+			home_bundle_extract(HOME_DIR, 0);
 			snprintf(url, sizeof(url), "file://%s/index.html", HOME_DIR);
 		} else {
 			snprintf(url, sizeof(url), "home://index.html");
@@ -2380,6 +2490,7 @@ enum {
 	SH_HTTPS,
 	SH_UNDERLINE,
 	SH_TABS_BG,
+	SH_SIMPLE_RENDER,
 	SH_SCROLL,
 	SH_INLINE_IMGS,
 	SH_IMG_PLACE,
@@ -2443,7 +2554,10 @@ static void sw_draw(void)
 		y += rh + 2;
 		nug_st_checkbox(&st_ui, 0, y, st_draft.open_tabs_bg,
 				"Open new links in background tab", SH_TABS_BG, 0);
-		y += rh + 12;
+		y += rh + 2;
+		nug_st_checkbox(&st_ui, 0, y, st_draft.simple_render,
+				"Simple fast rendering (plain mono)", SH_SIMPLE_RENDER, 0);
+		y += rh + 10;
 		nug_st_heading(&st_ui, 0, y, "Scroll speed (lines per click)");
 		y += rh + 4;
 		for (x = 0, i = 0; i < 4; i++) {
@@ -2609,6 +2723,7 @@ static int settings_event(struct nug_event *e)
 			case SH_HTTPS:         st_draft.https_frogfind = !st_draft.https_frogfind; break;
 			case SH_UNDERLINE:     st_draft.underline_links = !st_draft.underline_links; break;
 			case SH_TABS_BG:       st_draft.open_tabs_bg = !st_draft.open_tabs_bg; break;
+			case SH_SIMPLE_RENDER: st_draft.simple_render = !st_draft.simple_render; break;
 			case SH_SCROLL:        st_draft.scroll_lines = hv; break;
 			case SH_INLINE_IMGS:   st_draft.inline_imgs = !st_draft.inline_imgs; break;
 			case SH_IMG_PLACE:     st_draft.img_placeholders = !st_draft.img_placeholders; break;
@@ -2623,7 +2738,7 @@ static int settings_event(struct nug_event *e)
 				return 1;
 			case SH_ACT_RESET_HOME:
 				if (prefs_home_ok()) {
-					home_bundle_extract(HOME_DIR);
+					home_bundle_extract(HOME_DIR, 1);
 					snprintf(st_msg, sizeof(st_msg), "Home page restored.");
 				} else {
 					snprintf(st_msg, sizeof(st_msg), "Home disk not mounted.");

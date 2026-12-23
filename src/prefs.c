@@ -46,6 +46,7 @@ void prefs_init(struct nugsurf_prefs *p)
 	p->https_frogfind = 1;
 	p->underline_links = 1;
 	p->open_tabs_bg = 0;
+	p->simple_render = 0;
 
 	p->inline_imgs = 1;
 	p->img_placeholders = 1;
@@ -77,6 +78,7 @@ static void clamp(struct nugsurf_prefs *p)
 	p->https_frogfind = p->https_frogfind ? 1 : 0;
 	p->underline_links = p->underline_links ? 1 : 0;
 	p->open_tabs_bg = p->open_tabs_bg ? 1 : 0;
+	p->simple_render = p->simple_render ? 1 : 0;
 	p->inline_imgs = p->inline_imgs ? 1 : 0;
 	p->img_placeholders = p->img_placeholders ? 1 : 0;
 	if (p->img_max_h != 160 && p->img_max_h != 260 && p->img_max_h != 360)
@@ -118,6 +120,8 @@ static void parse_prefs_buf(struct nugsurf_prefs *p, char *buf)
 			p->underline_links = atoi(line + 16);
 		else if (strncmp(line, "open_tabs_bg=", 13) == 0)
 			p->open_tabs_bg = atoi(line + 13);
+		else if (strncmp(line, "simple_render=", 14) == 0)
+			p->simple_render = atoi(line + 14);
 		else if (strncmp(line, "inline_imgs=", 12) == 0)
 			p->inline_imgs = atoi(line + 12);
 		else if (strncmp(line, "img_placeholders=", 17) == 0)
@@ -245,6 +249,7 @@ int prefs_save(const struct nugsurf_prefs *p)
 		     "https_frogfind=%d\n"
 		     "underline_links=%d\n"
 		     "open_tabs_bg=%d\n"
+		     "simple_render=%d\n"
 		     "inline_imgs=%d\n"
 		     "img_placeholders=%d\n"
 		     "img_max_h=%d\n"
@@ -263,7 +268,7 @@ int prefs_save(const struct nugsurf_prefs *p)
 		     "win_y=%d\n"
 		     "win_w=%d\n"
 		     "win_h=%d\n",
-		     c.scroll_lines, c.https_frogfind, c.underline_links, c.open_tabs_bg,
+		     c.scroll_lines, c.https_frogfind, c.underline_links, c.open_tabs_bg, c.simple_render,
 		     c.inline_imgs, c.img_placeholders, c.img_max_h,
 		     c.restore_tabs, c.save_tabs_on_quit, c.session_save_all,
 		     c.prompt_save_sess, c.prompt_restore_tabs,

@@ -14,9 +14,27 @@
 
 enum {
 	HTML_LSTYLE_NORMAL = 0,
-	HTML_LSTYLE_HR = 1,
-	HTML_LSTYLE_H1 = 2,
-	HTML_LSTYLE_H2 = 3,
+	HTML_LSTYLE_HR     = 1,
+	HTML_LSTYLE_H1     = 2,	/* 2x large bold heading (reserves 2 rows) */
+	HTML_LSTYLE_H2     = 3,	/* Chicago 12 bold heading + rule */
+	HTML_LSTYLE_H3     = 4,	/* Chicago 12 bold subheading */
+	HTML_LSTYLE_H4     = 5,	/* Bold mono subheading */
+	HTML_LSTYLE_QUOTE  = 6,	/* Blockquote with left accent bar */
+	HTML_LSTYLE_PRE    = 7,	/* Preformatted code block */
+};
+#define HTML_LSTYLE_MASK	0x0F
+#define HTML_LFLAG_CENTER	0x10
+#define HTML_LFLAG_CONT		0x20	/* 2nd reserved row of a 2-row H1 */
+
+/* Per-character inline formatting flags (stored in page->lfmt[line][col]) */
+enum {
+	HTML_FMT_BOLD   = 0x01,
+	HTML_FMT_ITALIC = 0x02,
+	HTML_FMT_UNDER  = 0x04,
+	HTML_FMT_STRIKE = 0x08,
+	HTML_FMT_CODE   = 0x10,
+	HTML_FMT_BIG    = 0x20,
+	HTML_FMT_SMALL  = 0x40,
 };
 
 enum {
@@ -84,7 +102,8 @@ struct html_ctrl {
 struct html_page {
 	char title[120];
 	char **lines;		/* nlines malloc'd strings */
-	unsigned char *lstyle;	/* HTML_LSTYLE_* per line */
+	unsigned char **lfmt;	/* optional per-char HTML_FMT_* per line (NULL if plain) */
+	unsigned char *lstyle;	/* HTML_LSTYLE_* | HTML_LFLAG_* per line */
 	int nlines;
 	int lines_cap;
 	struct html_link links[HTML_MAX_LINKS];

@@ -37,7 +37,7 @@ int home_bundle_get(const char *relpath, unsigned char **out, int *out_len,
 		    struct http_info *info, char *err, int errmax);
 
 /* Extract compiled home_page/ bundle into dir if index.html is missing. 0 ok. */
-int home_bundle_extract(const char *dir);
+int home_bundle_extract(const char *dir, int force);
 
 /* http://, file://, home://, or existing local path. */
 int url_get(const char *url, unsigned char **out, int *out_len,

@@ -15,6 +15,7 @@ struct nugsurf_prefs {
 	int https_frogfind;	/* 1 (default): auto-redirect https:// to FrogFind */
 	int underline_links;	/* 1 (default): draw underlines under links */
 	int open_tabs_bg;	/* 0 (default): switch to new tabs opened via context menu */
+	int simple_render;	/* 0 (default): rich typography; 1: simple fast mono */
 
 	/* Images */
 	int inline_imgs;	/* 1 (default): auto-load inline images */

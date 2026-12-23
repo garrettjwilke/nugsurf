@@ -785,20 +785,19 @@ static void mkdir_p(const char *path)
 	mkdir(tmp, 0755);
 }
 
-int home_bundle_extract(const char *dir)
+int home_bundle_extract(const char *dir, int force)
 {
-	char check[256], full[320], parent[320];
+	char full[320], parent[320];
 	int i;
 
-	snprintf(check, sizeof(check), "%s/index.html", dir);
-	if (access(check, R_OK) == 0)
-		return 0;
 	mkdir_p(dir);
 	for (i = 0; i < HOME_BUNDLE_COUNT; i++) {
 		int fd;
 		char *sl;
 
 		snprintf(full, sizeof(full), "%s/%s", dir, home_bundle[i].path);
+		if (!force && access(full, R_OK) == 0)
+			continue;
 		snprintf(parent, sizeof(parent), "%s", full);
 		sl = strrchr(parent, '/');
 		if (sl) {

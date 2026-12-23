@@ -15,6 +15,12 @@ static void free_lines(struct html_page *p)
 		free(p->lines);
 		p->lines = NULL;
 	}
+	if (p->lfmt) {
+		for (i = 0; i < p->nlines; i++)
+			free(p->lfmt[i]);
+		free(p->lfmt);
+		p->lfmt = NULL;
+	}
 	free(p->lstyle);
 	p->lstyle = NULL;
 	p->nlines = 0;
@@ -43,6 +49,7 @@ static int ensure_lines_cap(struct html_page *p, int need)
 {
 	int cap;
 	char **nl;
+	unsigned char **nf;
 	unsigned char *ns;
 
 	if (need <= p->lines_cap)
@@ -56,6 +63,10 @@ static int ensure_lines_cap(struct html_page *p, int need)
 	if (!nl)
 		return -1;
 	p->lines = nl;
+	nf = realloc(p->lfmt, (size_t)cap * sizeof(unsigned char *));
+	if (!nf)
+		return -1;
+	p->lfmt = nf;
 	ns = realloc(p->lstyle, (size_t)cap);
 	if (!ns)
 		return -1;
@@ -64,9 +75,12 @@ static int ensure_lines_cap(struct html_page *p, int need)
 	return 0;
 }
 
-static int add_line_styled(struct html_page *p, const char *s, int n, unsigned char style)
+static int add_line_fmt(struct html_page *p, const char *s, const unsigned char *f,
+			int n, unsigned char style)
 {
 	char *c;
+	unsigned char *fc = NULL;
+	int i, has_fmt = 0;
 
 	if (p->nlines >= HTML_MAX_LINES)
 		return -1;
@@ -77,15 +91,43 @@ static int add_line_styled(struct html_page *p, const char *s, int n, unsigned c
 		return -1;
 	memcpy(c, s, n);
 	c[n] = 0;
+	if (f && n > 0) {
+		for (i = 0; i < n; i++) {
+			if (f[i]) {
+				has_fmt = 1;
+				break;
+			}
+		}
+		if (has_fmt) {
+			fc = malloc((size_t)n);
+			if (fc)
+				memcpy(fc, f, n);
+		}
+	}
 	p->lines[p->nlines] = c;
+	p->lfmt[p->nlines] = fc;
 	p->lstyle[p->nlines] = style;
 	p->nlines++;
+
+	/* H1 renders 2x tall (26px = 2 rows); reserve continuation row right below */
+	if ((style & HTML_LSTYLE_MASK) == HTML_LSTYLE_H1 && n > 0 &&
+	    p->nlines < HTML_MAX_LINES && ensure_lines_cap(p, p->nlines + 1) == 0) {
+		p->lines[p->nlines] = calloc(1, 1);
+		p->lfmt[p->nlines] = NULL;
+		p->lstyle[p->nlines] = (unsigned char)(HTML_LSTYLE_NORMAL | HTML_LFLAG_CONT);
+		p->nlines++;
+	}
 	return 0;
+}
+
+static int add_line_styled(struct html_page *p, const char *s, int n, unsigned char style)
+{
+	return add_line_fmt(p, s, NULL, n, style);
 }
 
 static int add_line(struct html_page *p, const char *s, int n)
 {
-	return add_line_styled(p, s, n, HTML_LSTYLE_NORMAL);
+	return add_line_fmt(p, s, NULL, n, HTML_LSTYLE_NORMAL);
 }
 
 int html_img_set_lines(struct html_page *p, int img_idx, int total_lines)
@@ -110,9 +152,11 @@ int html_img_set_lines(struct html_page *p, int img_idx, int total_lines)
 		return -1;
 
 	memmove(&p->lines[pos + extra], &p->lines[pos], (size_t)(p->nlines - pos) * sizeof(char *));
+	memmove(&p->lfmt[pos + extra], &p->lfmt[pos], (size_t)(p->nlines - pos) * sizeof(unsigned char *));
 	memmove(&p->lstyle[pos + extra], &p->lstyle[pos], (size_t)(p->nlines - pos));
 	for (i = 0; i < extra; i++) {
 		p->lines[pos + i] = calloc(1, 1);
+		p->lfmt[pos + i] = NULL;
 		p->lstyle[pos + i] = HTML_LSTYLE_NORMAL;
 	}
 	/* Clear placeholder text on the image's anchor line now that bitmap is shown */
@@ -251,72 +295,133 @@ static int decode_entities(const char *src, int slen, char *dst, int dmax)
 	return o;
 }
 
-static void flush_wrap(struct html_page *p, char *buf, int *len, int cols, unsigned char style)
-{
-	while (*len > cols) {
-		int br = cols, i;
+struct html_out {
+	char buf[HTML_LINE_MAX];
+	unsigned char fbuf[HTML_LINE_MAX];
+	int len;
+	int cols;
+	unsigned char lstyle;
+	unsigned char fmt;
+	int center;
+	int quote;
+	int pre;
+};
 
-		for (i = cols; i > cols / 2; i--) {
-			if (buf[i] == ' ') {
+static int eff_cols(const struct html_out *o)
+{
+	int base = o->lstyle & HTML_LSTYLE_MASK;
+	int c = o->cols;
+
+	if (base == HTML_LSTYLE_H1) {
+		c = o->cols / 2;
+		if (c < 12)
+			c = 12;
+	} else if (base == HTML_LSTYLE_H2 || base == HTML_LSTYLE_H3) {
+		c = (o->cols * 3) / 4;
+		if (c < 16)
+			c = 16;
+	}
+	return c;
+}
+
+static unsigned char eff_style(const struct html_out *o)
+{
+	unsigned char st = o->lstyle;
+
+	if ((st & HTML_LSTYLE_MASK) == HTML_LSTYLE_NORMAL) {
+		if (o->pre)
+			st = HTML_LSTYLE_PRE;
+		else if (o->quote > 0)
+			st = HTML_LSTYLE_QUOTE;
+	}
+	if (o->center > 0)
+		st |= HTML_LFLAG_CENTER;
+	return st;
+}
+
+static void flush_wrap(struct html_page *p, struct html_out *o)
+{
+	int lim = eff_cols(o);
+	unsigned char st = eff_style(o);
+
+	while (o->len > lim) {
+		int br = lim, i;
+
+		for (i = lim; i > lim / 2; i--) {
+			if (o->buf[i] == ' ') {
 				br = i;
 				break;
 			}
 		}
-		add_line_styled(p, buf, br, style);
-		while (br < *len && buf[br] == ' ')
+		add_line_fmt(p, o->buf, o->fbuf, br, st);
+		while (br < o->len && o->buf[br] == ' ')
 			br++;
-		memmove(buf, buf + br, *len - br);
-		*len -= br;
+		memmove(o->buf, o->buf + br, (size_t)(o->len - br));
+		memmove(o->fbuf, o->fbuf + br, (size_t)(o->len - br));
+		o->len -= br;
 	}
 }
 
-static void emit_text(struct html_page *p, char *buf, int *len, int cols,
-		      const char *s, int n, int pre, unsigned char style)
+static void emit_text(struct html_page *p, struct html_out *o, const char *s, int n)
 {
-	int i;
+	int i, lim = eff_cols(o);
+	unsigned char st = eff_style(o);
 
 	for (i = 0; i < n; i++) {
 		char c = s[i];
 
 		if (c == '\r')
 			continue;
-		if (pre && c == '\n') {
-			add_line_styled(p, buf, *len, style);
-			*len = 0;
+		if (o->pre && c == '\n') {
+			add_line_fmt(p, o->buf, o->fbuf, o->len, st);
+			o->len = 0;
 			continue;
 		}
-		if (!pre && (c == '\n' || c == '\t'))
+		if (!o->pre && (c == '\n' || c == '\t'))
 			c = ' ';
 		if (c == '\t')
 			c = ' ';
 		if ((unsigned char)c < 32 || (unsigned char)c > 126)
 			c = ' ';
-		if (!pre && c == ' ' && (*len == 0 || buf[*len - 1] == ' '))
+		if (!o->pre && c == ' ' && (o->len == 0 || o->buf[o->len - 1] == ' '))
 			continue;
-		if (*len + 1 >= HTML_LINE_MAX) {
-			flush_wrap(p, buf, len, cols, style);
-			if (*len + 1 >= HTML_LINE_MAX)
+		if (o->quote > 0 && o->len == 0) {
+			o->buf[0] = ' ';
+			o->buf[1] = ' ';
+			o->fbuf[0] = 0;
+			o->fbuf[1] = 0;
+			o->len = 2;
+		}
+		if (o->len + 1 >= HTML_LINE_MAX) {
+			flush_wrap(p, o);
+			if (o->len + 1 >= HTML_LINE_MAX)
 				break;
 		}
-		buf[(*len)++] = c;
-		if (*len >= cols)
-			flush_wrap(p, buf, len, cols, style);
+		o->buf[o->len] = c;
+		o->fbuf[o->len] = o->fmt;
+		o->len++;
+		if (o->len >= lim)
+			flush_wrap(p, o);
 	}
 }
 
-static void line_break(struct html_page *p, char *buf, int *len, int cols, unsigned char style)
+static void line_break(struct html_page *p, struct html_out *o)
 {
-	flush_wrap(p, buf, len, cols, style);
-	if (*len > 0) {
-		add_line_styled(p, buf, *len, style);
-		*len = 0;
+	flush_wrap(p, o);
+	if (o->len > 0) {
+		add_line_fmt(p, o->buf, o->fbuf, o->len, eff_style(o));
+		o->len = 0;
 	}
 }
 
-static void para_break(struct html_page *p, char *buf, int *len, int cols, unsigned char style)
+static void para_break(struct html_page *p, struct html_out *o)
 {
-	line_break(p, buf, len, cols, style);
-	if (p->nlines == 0 || (p->lines[p->nlines - 1] && p->lines[p->nlines - 1][0]))
+	line_break(p, o);
+	if (p->nlines == 0)
+		return;
+	if ((p->lstyle[p->nlines - 1] & HTML_LFLAG_CONT) != 0)
+		return;
+	if (p->lines[p->nlines - 1] && p->lines[p->nlines - 1][0])
 		add_line(p, "", 0);
 }
 
@@ -462,59 +567,131 @@ static void add_link(struct html_page *p, const char *url, int line, int x0, int
 }
 
 /* Reserve width cells on the current line (wrapping first if needed), returning x0. */
-static int reserve_cells(struct html_page *p, char *buf, int *len, int cols,
-			 int width, unsigned char style)
+static int reserve_cells(struct html_page *p, struct html_out *o, int width)
 {
 	int x0, i;
 
-	if (width > cols)
-		width = cols;
-	if (*len > 0 && *len + width > cols) {
-		add_line_styled(p, buf, *len, style);
-		*len = 0;
+	if (width > o->cols)
+		width = o->cols;
+	if (o->len > 0 && o->len + width > o->cols) {
+		add_line_fmt(p, o->buf, o->fbuf, o->len, eff_style(o));
+		o->len = 0;
 	}
-	x0 = *len;
-	for (i = 0; i < width && *len < HTML_LINE_MAX - 1; i++)
-		buf[(*len)++] = ' ';
+	x0 = o->len;
+	for (i = 0; i < width && o->len < HTML_LINE_MAX - 1; i++) {
+		o->buf[o->len] = ' ';
+		o->fbuf[o->len] = 0;
+		o->len++;
+	}
 	return x0;
+}
+
+/* Peek ahead after <div ...>: return 1 if this div contains only a short inline
+ * snippet (e.g. a single nav link like "Gmail", "Images", "Sign in") with no
+ * nested block elements, so consecutive nav chips stay on one horizontal row. */
+static int div_is_short_inline(const char *s)
+{
+	int scanned = 0, vis = 0, has_link = 0;
+
+	while (*s && scanned < 220) {
+		if (*s == '<') {
+			const char *e = strchr(s + 1, '>');
+			char t[24];
+			int tn;
+
+			if (!e)
+				return 0;
+			tn = (int)(e - (s + 1));
+			if (tn >= (int)sizeof(t))
+				tn = (int)sizeof(t) - 1;
+			memcpy(t, s + 1, tn);
+			t[tn] = 0;
+			if (t[0] == '/' && tag_is(t + 1, "div"))
+				return (vis > 0 && vis <= 28 && has_link);
+			if (tag_is(t, "a"))
+				has_link = 1;
+			else if (tag_is(t, "div") || tag_is(t, "p") || tag_is(t, "table") ||
+				 tag_is(t, "tr") || tag_is(t, "form") || tag_is(t, "img") ||
+				 tag_is(t, "input") || tag_is(t, "br") || tag_is(t, "hr") ||
+				 tag_is(t, "ul") || tag_is(t, "ol") || tag_is(t, "li") ||
+				 tag_is(t, "h1") || tag_is(t, "h2") || tag_is(t, "h3"))
+				return 0;
+			scanned += (int)(e + 1 - s);
+			s = e + 1;
+			continue;
+		}
+		if ((unsigned char)*s > ' ') {
+			vis++;
+			if (vis > 28)
+				return 0;
+		}
+		s++;
+		scanned++;
+	}
+	return 0;
 }
 
 int html_parse_plain(struct html_page *p, const char *text, int cols, const char *title)
 {
-	char buf[HTML_LINE_MAX];
-	int len = 0;
+	struct html_out out;
 
 	html_free(p);
 	memset(p, 0, sizeof(*p));
+	memset(&out, 0, sizeof(out));
 	if (cols < 20)
 		cols = 20;
 	if (cols > HTML_LINE_MAX - 1)
 		cols = HTML_LINE_MAX - 1;
+	out.cols = cols;
+	out.pre = 1;
+	out.lstyle = HTML_LSTYLE_NORMAL;
 	snprintf(p->title, sizeof(p->title), "%s", title && title[0] ? title : "nugsurf");
 	if (text)
-		emit_text(p, buf, &len, cols, text, (int)strlen(text), 1, HTML_LSTYLE_NORMAL);
-	if (len > 0)
-		add_line(p, buf, len);
+		emit_text(p, &out, text, (int)strlen(text));
+	if (out.len > 0)
+		add_line(p, out.buf, out.len);
 	if (p->nlines == 0)
 		add_line(p, "(empty)", 7);
 	return 0;
 }
 
+static unsigned char recompute_fmt(int c_bold, int c_italic, int c_under, int c_strike,
+				   int c_code, int c_big, int c_small)
+{
+	unsigned char f = 0;
+
+	if (c_bold > 0)   f |= HTML_FMT_BOLD;
+	if (c_italic > 0) f |= HTML_FMT_ITALIC;
+	if (c_under > 0)  f |= HTML_FMT_UNDER;
+	if (c_strike > 0) f |= HTML_FMT_STRIKE;
+	if (c_code > 0)   f |= HTML_FMT_CODE;
+	if (c_big > 0)    f |= HTML_FMT_BIG;
+	if (c_small > 0)  f |= HTML_FMT_SMALL;
+	return f;
+}
+
 int html_parse(struct html_page *p, const char *html, int cols, const char *base_url)
 {
 	const char *s = html ? html : "";
-	char buf[HTML_LINE_MAX], tag[512], href[300], abs[300], tmp[256];
-	int len = 0, in_a = 0, skip = 0, pre = 0, a_x0 = 0, a_line = 0;
+	struct html_out out;
+	char tag[512], href[300], abs[300], tmp[256];
+	int in_a = 0, skip = 0, a_x0 = 0, a_line = 0;
 	int cur_form = -1, in_select = -1, in_option = 0, in_textarea = -1, in_button = -1;
-	unsigned char lstyle = HTML_LSTYLE_NORMAL;
+	int c_bold = 0, c_italic = 0, c_under = 0, c_strike = 0;
+	int c_code = 0, c_big = 0, c_small = 0, c_nav = 0;
+	int in_inline_div = 0, prev_inline_div = 0;
+	signed char font_stk[8];
+	int font_sp = 0;
 	char a_url[256];
 
 	html_free(p);
 	memset(p, 0, sizeof(*p));
+	memset(&out, 0, sizeof(out));
 	if (cols < 20)
 		cols = 20;
 	if (cols > HTML_LINE_MAX - 1)
 		cols = HTML_LINE_MAX - 1;
+	out.cols = cols;
 	snprintf(p->title, sizeof(p->title), "nugsurf");
 	a_url[0] = 0;
 
@@ -559,61 +736,282 @@ int html_parse(struct html_page *p, const char *html, int cols, const char *base
 				continue;
 			}
 			if (tag_is(tag, "pre")) {
-				para_break(p, buf, &len, cols, lstyle);
-				pre = 1;
+				prev_inline_div = 0;
+				para_break(p, &out);
+				out.pre = 1;
 				continue;
 			}
 			if (tag_is(tag, "/pre")) {
-				line_break(p, buf, &len, cols, lstyle);
-				pre = 0;
+				line_break(p, &out);
+				out.pre = 0;
 				continue;
 			}
 			if (tag_is(tag, "hr")) {
-				line_break(p, buf, &len, cols, lstyle);
+				prev_inline_div = 0;
+				line_break(p, &out);
 				add_line_styled(p, "", 0, HTML_LSTYLE_HR);
 				continue;
 			}
 			if (tag_is(tag, "br") || tag_is(tag, "br/")) {
-				flush_wrap(p, buf, &len, cols, lstyle);
-				add_line_styled(p, buf, len, lstyle);
-				len = 0;
+				prev_inline_div = 0;
+				flush_wrap(p, &out);
+				add_line_fmt(p, out.buf, out.fbuf, out.len, eff_style(&out));
+				out.len = 0;
 				continue;
 			}
+
+			/* ---- Headings ---- */
 			if (tag_is(tag, "h1")) {
-				para_break(p, buf, &len, cols, lstyle);
-				lstyle = HTML_LSTYLE_H1;
+				prev_inline_div = 0;
+				para_break(p, &out);
+				out.lstyle = HTML_LSTYLE_H1;
 				continue;
 			}
-			if (tag_is(tag, "h2") || tag_is(tag, "h3")) {
-				para_break(p, buf, &len, cols, lstyle);
-				lstyle = HTML_LSTYLE_H2;
+			if (tag_is(tag, "h2")) {
+				prev_inline_div = 0;
+				para_break(p, &out);
+				out.lstyle = HTML_LSTYLE_H2;
 				continue;
 			}
-			if (tag_is(tag, "/h1") || tag_is(tag, "/h2") || tag_is(tag, "/h3")) {
-				para_break(p, buf, &len, cols, lstyle);
-				lstyle = HTML_LSTYLE_NORMAL;
+			if (tag_is(tag, "h3")) {
+				prev_inline_div = 0;
+				para_break(p, &out);
+				out.lstyle = HTML_LSTYLE_H3;
+				continue;
+			}
+			if (tag_is(tag, "h4") || tag_is(tag, "h5") || tag_is(tag, "h6")) {
+				prev_inline_div = 0;
+				line_break(p, &out);
+				out.lstyle = HTML_LSTYLE_H4;
+				continue;
+			}
+			if (tag[0] == '/' &&
+			    (tag_is(tag + 1, "h1") || tag_is(tag + 1, "h2") || tag_is(tag + 1, "h3") ||
+			     tag_is(tag + 1, "h4") || tag_is(tag + 1, "h5") || tag_is(tag + 1, "h6"))) {
+				if (tag_is(tag + 1, "h1") || tag_is(tag + 1, "h2"))
+					para_break(p, &out);
+				else
+					line_break(p, &out);
+				out.lstyle = HTML_LSTYLE_NORMAL;
+				continue;
+			}
+
+			/* ---- Inline typography & alignment ---- */
+			if (tag_is(tag, "b") || tag_is(tag, "strong")) {
+				c_bold++;
+				out.fmt = recompute_fmt(c_bold, c_italic, c_under, c_strike, c_code, c_big, c_small);
+				continue;
+			}
+			if (tag[0] == '/' && (tag_is(tag + 1, "b") || tag_is(tag + 1, "strong"))) {
+				if (c_bold > 0) c_bold--;
+				out.fmt = recompute_fmt(c_bold, c_italic, c_under, c_strike, c_code, c_big, c_small);
+				continue;
+			}
+			if (tag_is(tag, "i") || tag_is(tag, "em") || tag_is(tag, "cite") ||
+			    tag_is(tag, "var") || tag_is(tag, "dfn")) {
+				c_italic++;
+				out.fmt = recompute_fmt(c_bold, c_italic, c_under, c_strike, c_code, c_big, c_small);
+				continue;
+			}
+			if (tag[0] == '/' && (tag_is(tag + 1, "i") || tag_is(tag + 1, "em") ||
+			    tag_is(tag + 1, "cite") || tag_is(tag + 1, "var") || tag_is(tag + 1, "dfn"))) {
+				if (c_italic > 0) c_italic--;
+				out.fmt = recompute_fmt(c_bold, c_italic, c_under, c_strike, c_code, c_big, c_small);
+				continue;
+			}
+			if (tag_is(tag, "u") || tag_is(tag, "ins")) {
+				c_under++;
+				out.fmt = recompute_fmt(c_bold, c_italic, c_under, c_strike, c_code, c_big, c_small);
+				continue;
+			}
+			if (tag[0] == '/' && (tag_is(tag + 1, "u") || tag_is(tag + 1, "ins"))) {
+				if (c_under > 0) c_under--;
+				out.fmt = recompute_fmt(c_bold, c_italic, c_under, c_strike, c_code, c_big, c_small);
+				continue;
+			}
+			if (tag_is(tag, "s") || tag_is(tag, "strike") || tag_is(tag, "del")) {
+				c_strike++;
+				out.fmt = recompute_fmt(c_bold, c_italic, c_under, c_strike, c_code, c_big, c_small);
+				continue;
+			}
+			if (tag[0] == '/' && (tag_is(tag + 1, "s") || tag_is(tag + 1, "strike") || tag_is(tag + 1, "del"))) {
+				if (c_strike > 0) c_strike--;
+				out.fmt = recompute_fmt(c_bold, c_italic, c_under, c_strike, c_code, c_big, c_small);
+				continue;
+			}
+			if (tag_is(tag, "code") || tag_is(tag, "tt") || tag_is(tag, "kbd") || tag_is(tag, "samp")) {
+				c_code++;
+				out.fmt = recompute_fmt(c_bold, c_italic, c_under, c_strike, c_code, c_big, c_small);
+				continue;
+			}
+			if (tag[0] == '/' && (tag_is(tag + 1, "code") || tag_is(tag + 1, "tt") ||
+			    tag_is(tag + 1, "kbd") || tag_is(tag + 1, "samp"))) {
+				if (c_code > 0) c_code--;
+				out.fmt = recompute_fmt(c_bold, c_italic, c_under, c_strike, c_code, c_big, c_small);
+				continue;
+			}
+			if (tag_is(tag, "big")) {
+				c_big++;
+				out.fmt = recompute_fmt(c_bold, c_italic, c_under, c_strike, c_code, c_big, c_small);
+				continue;
+			}
+			if (tag[0] == '/' && tag_is(tag + 1, "big")) {
+				if (c_big > 0) c_big--;
+				out.fmt = recompute_fmt(c_bold, c_italic, c_under, c_strike, c_code, c_big, c_small);
+				continue;
+			}
+			if (tag_is(tag, "small")) {
+				c_small++;
+				out.fmt = recompute_fmt(c_bold, c_italic, c_under, c_strike, c_code, c_big, c_small);
+				continue;
+			}
+			if (tag[0] == '/' && tag_is(tag + 1, "small")) {
+				if (c_small > 0) c_small--;
+				out.fmt = recompute_fmt(c_bold, c_italic, c_under, c_strike, c_code, c_big, c_small);
+				continue;
+			}
+			if (tag_is(tag, "font")) {
+				char fsz[16];
+				signed char kind = 0;
+
+				attr_get(tag, "size", fsz, sizeof(fsz));
+				if (fsz[0] == '+')
+					kind = 1;
+				else if (fsz[0] == '-')
+					kind = -1;
+				else if (isdigit((unsigned char)fsz[0])) {
+					int sz = atoi(fsz);
+
+					if (sz >= 4) kind = 1;
+					else if (sz <= 2) kind = -1;
+				}
+				if (kind > 0) c_big++;
+				else if (kind < 0) c_small++;
+				if (font_sp < 8)
+					font_stk[font_sp++] = kind;
+				out.fmt = recompute_fmt(c_bold, c_italic, c_under, c_strike, c_code, c_big, c_small);
+				continue;
+			}
+			if (tag[0] == '/' && tag_is(tag + 1, "font")) {
+				if (font_sp > 0) {
+					signed char kind = font_stk[--font_sp];
+
+					if (kind > 0 && c_big > 0) c_big--;
+					else if (kind < 0 && c_small > 0) c_small--;
+				}
+				out.fmt = recompute_fmt(c_bold, c_italic, c_under, c_strike, c_code, c_big, c_small);
+				continue;
+			}
+			if (tag_is(tag, "center")) {
+				prev_inline_div = 0;
+				line_break(p, &out);
+				out.center++;
+				continue;
+			}
+			if (tag[0] == '/' && tag_is(tag + 1, "center")) {
+				line_break(p, &out);
+				if (out.center > 0)
+					out.center--;
+				continue;
+			}
+			if (tag_is(tag, "blockquote")) {
+				prev_inline_div = 0;
+				para_break(p, &out);
+				out.quote++;
+				continue;
+			}
+			if (tag[0] == '/' && tag_is(tag + 1, "blockquote")) {
+				para_break(p, &out);
+				if (out.quote > 0)
+					out.quote--;
+				continue;
+			}
+
+			/* ---- Navigation, Tables & Compact Blocks ---- */
+			if (tag_is(tag, "nav") || tag_is(tag, "header")) {
+				line_break(p, &out);
+				c_nav++;
+				continue;
+			}
+			if (tag[0] == '/' && (tag_is(tag + 1, "nav") || tag_is(tag + 1, "header"))) {
+				if (c_nav > 0)
+					c_nav--;
+				line_break(p, &out);
+				prev_inline_div = 0;
+				continue;
+			}
+			if (tag_is(tag, "td") || tag_is(tag, "th")) {
+				if (out.len > 0 && out.buf[out.len - 1] != ' ')
+					emit_text(p, &out, "  ", 2);
+				if (tag_is(tag, "th")) {
+					c_bold++;
+					out.fmt = recompute_fmt(c_bold, c_italic, c_under, c_strike, c_code, c_big, c_small);
+				}
+				continue;
+			}
+			if (tag[0] == '/' && tag_is(tag + 1, "th")) {
+				if (c_bold > 0) c_bold--;
+				out.fmt = recompute_fmt(c_bold, c_italic, c_under, c_strike, c_code, c_big, c_small);
 				continue;
 			}
 			if (tag_is(tag, "li")) {
-				line_break(p, buf, &len, cols, lstyle);
-				emit_text(p, buf, &len, cols, " * ", 3, 1, lstyle);
+				if (c_nav > 0) {
+					if (out.len > 0)
+						emit_text(p, &out, "  ", 2);
+				} else {
+					prev_inline_div = 0;
+					line_break(p, &out);
+					emit_text(p, &out, " * ", 3);
+				}
 				continue;
 			}
-			if (tag_is(tag, "/li")) {
-				line_break(p, buf, &len, cols, lstyle);
+			if (tag[0] == '/' && tag_is(tag + 1, "li")) {
+				if (c_nav == 0)
+					line_break(p, &out);
 				continue;
 			}
-			if (tag_is(tag, "p") || tag_is(tag, "/p") || tag_is(tag, "div") ||
-			    tag_is(tag, "/div") || tag_is(tag, "tr") || tag_is(tag, "/tr") ||
-			    tag_is(tag, "ul") || tag_is(tag, "/ul") ||
-			    tag_is(tag, "ol") || tag_is(tag, "/ol")) {
-				para_break(p, buf, &len, cols, lstyle);
+			if (tag_is(tag, "div")) {
+				if (c_nav > 0 || div_is_short_inline(s)) {
+					if ((c_nav > 0 || prev_inline_div) && out.len > 0)
+						emit_text(p, &out, "  ", 2);
+					else if (!prev_inline_div)
+						line_break(p, &out);
+					in_inline_div = 1;
+				} else {
+					prev_inline_div = 0;
+					in_inline_div = 0;
+					line_break(p, &out);
+				}
+				continue;
+			}
+			if (tag[0] == '/' && tag_is(tag + 1, "div")) {
+				if (in_inline_div) {
+					in_inline_div = 0;
+					prev_inline_div = 1;
+				} else if (c_nav == 0) {
+					prev_inline_div = 0;
+					line_break(p, &out);
+				}
+				continue;
+			}
+			if (tag_is(tag, "tr") || (tag[0] == '/' && tag_is(tag + 1, "tr"))) {
+				prev_inline_div = 0;
+				line_break(p, &out);
+				continue;
+			}
+			if (tag_is(tag, "p") || (tag[0] == '/' && tag_is(tag + 1, "p")) ||
+			    tag_is(tag, "ul") || (tag[0] == '/' && tag_is(tag + 1, "ul")) ||
+			    tag_is(tag, "ol") || (tag[0] == '/' && tag_is(tag + 1, "ol"))) {
+				prev_inline_div = 0;
+				if (c_nav == 0)
+					para_break(p, &out);
 				continue;
 			}
 
 			/* ---- Forms ---- */
 			if (tag_is(tag, "form")) {
-				para_break(p, buf, &len, cols, lstyle);
+				prev_inline_div = 0;
+				line_break(p, &out);
 				if (p->nforms < HTML_MAX_FORMS) {
 					struct html_form *F = &p->forms[p->nforms];
 					char act[256], meth[16];
@@ -630,7 +1028,8 @@ int html_parse(struct html_page *p, const char *html, int cols, const char *base
 				continue;
 			}
 			if (tag_is(tag, "/form")) {
-				para_break(p, buf, &len, cols, lstyle);
+				prev_inline_div = 0;
+				line_break(p, &out);
 				cur_form = -1;
 				continue;
 			}
@@ -696,11 +1095,14 @@ int html_parse(struct html_page *p, const char *html, int cols, const char *base
 							if (width < 6)
 								width = 6;
 						}
-						C->x0 = reserve_cells(p, buf, &len, cols, width, lstyle);
+						C->x0 = reserve_cells(p, &out, width);
 						C->x1 = C->x0 + width;
 						C->line = p->nlines;
-						if (len < cols)
-							buf[len++] = ' ';
+						if (out.len < cols) {
+							out.buf[out.len] = ' ';
+							out.fbuf[out.len] = 0;
+							out.len++;
+						}
 					}
 				}
 				continue;
@@ -732,11 +1134,14 @@ int html_parse(struct html_page *p, const char *html, int cols, const char *base
 
 					if (width < 6)
 						width = 6;
-					C->x0 = reserve_cells(p, buf, &len, cols, width, lstyle);
+					C->x0 = reserve_cells(p, &out, width);
 					C->x1 = C->x0 + width;
 					C->line = p->nlines;
-					if (len < cols)
-						buf[len++] = ' ';
+					if (out.len < cols) {
+						out.buf[out.len] = ' ';
+						out.fbuf[out.len] = 0;
+						out.len++;
+					}
 				}
 				in_button = -1;
 				continue;
@@ -760,7 +1165,7 @@ int html_parse(struct html_page *p, const char *html, int cols, const char *base
 					C->type = CTRL_TEXTAREA;
 					C->form_idx = cur_form;
 					snprintf(C->name, sizeof(C->name), "%s", name);
-					C->x0 = reserve_cells(p, buf, &len, cols, width, lstyle);
+					C->x0 = reserve_cells(p, &out, width);
 					C->x1 = C->x0 + width;
 					C->line = p->nlines;
 					in_textarea = p->nctrls++;
@@ -834,11 +1239,14 @@ int html_parse(struct html_page *p, const char *html, int cols, const char *base
 					width = maxl + 4;
 					if (width > cols - 2)
 						width = cols - 2;
-					C->x0 = reserve_cells(p, buf, &len, cols, width, lstyle);
+					C->x0 = reserve_cells(p, &out, width);
 					C->x1 = C->x0 + width;
 					C->line = p->nlines;
-					if (len < cols)
-						buf[len++] = ' ';
+					if (out.len < cols) {
+						out.buf[out.len] = ' ';
+						out.fbuf[out.len] = 0;
+						out.len++;
+					}
 				}
 				in_select = -1;
 				in_option = 0;
@@ -900,7 +1308,7 @@ int html_parse(struct html_page *p, const char *html, int cols, const char *base
 					if (nlines < 1)
 						nlines = 1;
 
-					line_break(p, buf, &len, cols, lstyle);
+					line_break(p, &out);
 					I->line = p->nlines;
 					I->nlines = nlines;
 					I->box_w = bw;
@@ -917,19 +1325,19 @@ int html_parse(struct html_page *p, const char *html, int cols, const char *base
 				attr_get(tag, "href", href, sizeof(href));
 				http_resolve_url(abs, sizeof(abs), href, base_url);
 				snprintf(a_url, sizeof(a_url), "%s", abs);
-				flush_wrap(p, buf, &len, cols, lstyle);
-				a_x0 = len;
+				flush_wrap(p, &out);
+				a_x0 = out.len;
 				a_line = p->nlines;
 				in_a = 1;
 				continue;
 			}
 			if (tag[0] == '/' && tag_is(tag + 1, "a")) {
 				if (in_a && a_url[0]) {
-					flush_wrap(p, buf, &len, cols, lstyle);
+					flush_wrap(p, &out);
 					if (p->nlines == a_line)
-						add_link(p, a_url, a_line, a_x0, len);
-					else if (len > 0)
-						add_link(p, a_url, p->nlines, 0, len);
+						add_link(p, a_url, a_line, a_x0, out.len);
+					else if (out.len > 0)
+						add_link(p, a_url, p->nlines, 0, out.len);
 				}
 				in_a = 0;
 				a_url[0] = 0;
@@ -1000,14 +1408,14 @@ int html_parse(struct html_page *p, const char *html, int cols, const char *base
 					snprintf(C->init_val, sizeof(C->init_val), "%s", C->val);
 				}
 			} else if (in_select < 0) {
-				emit_text(p, buf, &len, cols, tmp, o, pre, lstyle);
+				emit_text(p, &out, tmp, o);
 			}
 			s += n;
 		}
 	}
-	flush_wrap(p, buf, &len, cols, lstyle);
-	if (len > 0)
-		add_line_styled(p, buf, len, lstyle);
+	flush_wrap(p, &out);
+	if (out.len > 0)
+		add_line_fmt(p, out.buf, out.fbuf, out.len, eff_style(&out));
 	if (p->nlines == 0)
 		add_line(p, "(empty page)", 12);
 	return 0;
