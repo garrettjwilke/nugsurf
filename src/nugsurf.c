@@ -2929,6 +2929,21 @@ int main(void)
 			break;
 
 		case NUG_CONTEXT:
+			/* Right-click in URL bar */
+			if (e.y >= TAB_H && e.y < body_top() && e.x >= url_bar_x0()) {
+				focus_addr = 1;
+				focus_ctrl = -1;
+				draw_url_bar(0);
+				nug_context_clear();
+				nug_context_item("Select All", NUG_MSELALL);
+				nug_context_item("-", 0);
+				nug_context_item("Cut", NUG_MCUT);
+				nug_context_item("Copy", NUG_MCOPY);
+				nug_context_item("Paste", NUG_MPASTE);
+				nug_context_item("Clear", NUG_MCLEAR);
+				nug_context_show();
+				break;
+			}
 			/* Right-click in Bookmarks sidebar */
 			if (prefs.bm_open) {
 				int bi = nug_sb_hit_item(&bm_sb, W, body_top(), H - chrome_bot, e.x, e.y);
