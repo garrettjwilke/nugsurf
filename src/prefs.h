@@ -14,6 +14,7 @@ struct nugsurf_prefs {
 	int inline_imgs;	/* 1 (default): auto-load inline images */
 	int bm_open;		/* 0/1: bookmarks sidebar expanded */
 	int bm_w;		/* bookmarks sidebar width in px */
+	int maximized;		/* 0/1: open maximized without titlebar */
 };
 
 void prefs_init(struct nugsurf_prefs *p);	/* defaults */

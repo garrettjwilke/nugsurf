@@ -2164,7 +2164,13 @@ int main(void)
 		W = MINW;
 	if (H < MINH)
 		H = MINH;
-	win = nug_window(W, H, NUG_GROW | NUG_OWN_GROW | NUG_REDRAWS | NUG_DIRECT, "nugsurf");
+	{
+		int wflags = NUG_GROW | NUG_OWN_GROW | NUG_REDRAWS | NUG_DIRECT | NUG_MAX_NO_TITLE;
+
+		if (prefs.maximized)
+			wflags |= NUG_MAXIMIZED;
+		win = nug_window(W, H, wflags, "nugsurf");
+	}
 	if (win < 0)
 		return 1;
 	nug_min_size(win, MINW, MINH);
@@ -2235,6 +2241,33 @@ int main(void)
 			if (e.x1 > W - SBW && e.y1 > chrome_top && e.y < H - chrome_bot)
 				draw_scrollbar();
 			nug_clip_off();
+			break;
+		}
+		case NUG_BOUNDS: {
+			int z = e.clicks ? 1 : 0;
+			int old_cols = content_cols();
+			int size_changed = (e.x1 != W || e.y1 != H);
+
+			if (z != prefs.maximized) {
+				prefs.maximized = z;
+				prefs_save(&prefs);
+			}
+			if (size_changed) {
+				W = e.x1;
+				H = e.y1;
+				addr_drawn = 0;
+				ctrl_drawn_idx = -1;
+				if (content_cols() != old_cols)
+					reflow_page();
+				else {
+					int rows = content_rows(), max_top;
+
+					max_top = page.nlines > rows ? page.nlines - rows : 0;
+					if (top_line > max_top)
+						top_line = max_top;
+					draw_all();
+				}
+			}
 			break;
 		}
 		case NUG_SIZE: {
