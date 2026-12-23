@@ -1379,10 +1379,10 @@ static void navigate_post(const char *url, const char *post_body, int post_len)
 
 static void navigate(const char *raw, int push)
 {
-	char url[ADDR_MAX], err[160];
+	static char url[ADDR_MAX], err[160];
+	static struct http_info info;
 	unsigned char *body = NULL;
-	int blen = 0, rc;
-	struct http_info info;
+	int blen = 0, rc, retried = 0;
 	const char *go = raw;
 
 	stop_flag = 0;
@@ -1419,6 +1419,7 @@ static void navigate(const char *raw, int push)
 		frog_url(url, sizeof(url), 0, go);
 	}
 
+fetch_again:
 	loading = 1;
 	set_status(url_is_local(url) ? "Opening file..." : "Looking up...");
 	draw_chrome();
@@ -1426,14 +1427,12 @@ static void navigate(const char *raw, int push)
 	rc = url_get(url, &body, &blen, &info, err, sizeof(err), status_cb, NULL, &stop_flag);
 	loading = 0;
 	if (rc == HTTP_ERR_HTTPS) {
-		if (prefs.https_frogfind) {
-			char frog[512];
-
-			frog_url(frog, sizeof(frog), 1, info.final_url);
-			navigate(frog, push);
-		} else {
-			show_https_notice(info.final_url);
+		if (prefs.https_frogfind && !retried) {
+			retried = 1;
+			frog_url(url, sizeof(url), 1, info.final_url);
+			goto fetch_again;
 		}
+		show_https_notice(info.final_url);
 		return;
 	}
 	if (rc != HTTP_OK) {
@@ -1498,7 +1497,7 @@ static void bookmark_here(void)
 
 static void submit_form(int form_idx, int submit_ci)
 {
-	char query[1024], enc_k[128], enc_v[256], dest[ADDR_MAX];
+	static char query[1024], enc_k[128], enc_v[256], dest[ADDR_MAX];
 	int qlen = 0, i;
 	struct html_form *F;
 

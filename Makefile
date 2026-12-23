@@ -31,13 +31,13 @@ app: 68020
 
 68000: $(OUT_68000)
 $(OUT_68000): $(APP_SRCS) $(APP_HDRS)
-	$(DOCKER_RUN) env ARCH=68000 STACK=8192 CFLAGS="-I/repo/src/apps/nugsurf/src" \
+	$(DOCKER_RUN) env ARCH=68000 STACK=24576 CFLAGS="-I/repo/src/apps/nugsurf/src" \
 	  /repo/scripts/build-app.sh /repo/build/apps/68000/$(APP_CAT)/$(APP_NAME) \
 	  $(addprefix /repo/src/apps/nugsurf/,$(APP_SRCS))
 
 68020: $(OUT_68020)
 $(OUT_68020): $(APP_SRCS) $(APP_HDRS)
-	$(DOCKER_RUN) env ARCH=68020 STACK=8192 CFLAGS="-I/repo/src/apps/nugsurf/src" \
+	$(DOCKER_RUN) env ARCH=68020 STACK=24576 CFLAGS="-I/repo/src/apps/nugsurf/src" \
 	  /repo/scripts/build-app.sh /repo/build/apps/68020/$(APP_CAT)/$(APP_NAME) \
 	  $(addprefix /repo/src/apps/nugsurf/,$(APP_SRCS))
 

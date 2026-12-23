@@ -369,7 +369,9 @@ static int http_request(const char *method, const char *url,
 			void (*status_cb)(const char *msg, void *ctx), void *ctx,
 			volatile int *stop_flag)
 {
-	char cur[512], host[128], req[1024], hdrval[512];
+	/* Keep large HTTP scratch buffers off the 68k stack (uClibc gethostbyname
+	 * uses several KB of stack on its own). */
+	static char cur[512], host[128], req[1024], hdrval[512], next_url[512];
 	const char *path;
 	int hops = 0;
 	int use_post = (strcmp(method, "POST") == 0);
@@ -461,41 +463,56 @@ static int http_request(const char *method, const char *url,
 		}
 
 		status(status_cb, ctx, "Waiting...");
-		raw = malloc(RAW_MAX);
-		if (!raw) {
-			snprintf(err, errmax, "Not enough memory.");
-			close(s);
-			return HTTP_ERR;
-		}
-		while (n < RAW_MAX) {
-			if (stop_flag && *stop_flag) {
-				free(raw);
-				close(s);
-				snprintf(err, errmax, "Stopped.");
-				return HTTP_ERR_STOP;
-			}
-			FD_ZERO(&rd);
-			FD_SET(s, &rd);
-			tv.tv_sec = 0;
-			tv.tv_usec = 500000;
-			r = select(s + 1, &rd, NULL, NULL, &tv);
-			if (r < 0)
-				break;
-			if (r == 0) {
-				waited++;
-				if (waited >= 60)
-					break;
-				continue;
-			}
-			waited = 0;
-			r = read(s, raw + n, RAW_MAX - n);
-			if (r <= 0)
-				break;
-			n += r;
-		}
-		close(s);
+		{
+			int raw_cap = 32768;
 
-		raw[n < RAW_MAX ? n : RAW_MAX - 1] = 0;
+			raw = malloc(raw_cap);
+			if (!raw) {
+				snprintf(err, errmax, "Not enough memory.");
+				close(s);
+				return HTTP_ERR;
+			}
+			while (n < RAW_MAX) {
+				if (stop_flag && *stop_flag) {
+					free(raw);
+					close(s);
+					snprintf(err, errmax, "Stopped.");
+					return HTTP_ERR_STOP;
+				}
+				if (n + 4096 > raw_cap && raw_cap < RAW_MAX) {
+					int ncap = raw_cap * 2;
+					unsigned char *nr;
+
+					if (ncap > RAW_MAX)
+						ncap = RAW_MAX;
+					nr = realloc(raw, ncap);
+					if (!nr)
+						break;
+					raw = nr;
+					raw_cap = ncap;
+				}
+				FD_ZERO(&rd);
+				FD_SET(s, &rd);
+				tv.tv_sec = 0;
+				tv.tv_usec = 500000;
+				r = select(s + 1, &rd, NULL, NULL, &tv);
+				if (r < 0)
+					break;
+				if (r == 0) {
+					waited++;
+					if (waited >= 60)
+						break;
+					continue;
+				}
+				waited = 0;
+				r = read(s, raw + n, raw_cap - 1 - n);
+				if (r <= 0)
+					break;
+				n += r;
+			}
+			close(s);
+			raw[n < raw_cap ? n : raw_cap - 1] = 0;
+		}
 		eoh = strstr((char *)raw, "\r\n\r\n");
 		hlen = 4;
 		if (!eoh) {
@@ -520,8 +537,6 @@ static int http_request(const char *method, const char *url,
 		if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308) &&
 		    find_header((char *)raw, eoh, "Location", hdrval, sizeof(hdrval)) &&
 		    hdrval[0]) {
-			char next_url[512];
-
 			http_resolve_url(next_url, sizeof(next_url), hdrval, cur);
 			free(raw);
 			snprintf(cur, sizeof(cur), "%s", next_url);
