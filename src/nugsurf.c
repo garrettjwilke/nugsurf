@@ -1770,9 +1770,11 @@ static void navigate(const char *raw, int push)
 
 fetch_again:
 	loading = 1;
-	set_status(url_is_local(url) ? "Opening file..." : "Looking up...");
-	draw_chrome();
-	nug_wait_ready();
+	if (!url_is_local(url)) {
+		set_status("Looking up...");
+		draw_chrome();
+		nug_wait_ready();
+	}
 	rc = url_get(url, &body, &blen, &info, err, sizeof(err), status_cb, NULL, &stop_flag);
 	loading = 0;
 	if (rc == HTTP_ERR_HTTPS) {
@@ -2501,24 +2503,13 @@ int main(void)
 	hist_n = 0;
 	ntabs = 0;
 	cur_tab = 0;
-	{
-		struct surf_session sess;
-
-		if (prefs.restore_tabs && surf_session_load(&sess)) {
-			if (sess.ntabs > 1) {
-				draw_all();
-				rw_open(&sess);
-			} else {
-				restore_apply_session(&sess);
-			}
-		} else {
-			tab_new("about:home", 1);
-		}
-	}
+	nug_show();
 
 	{
 		struct nug_event peek_ev;
 		int has_peek = 0;
+		int startup_done = 0;
+		int skip_first_expose = 0;
 
 	for (;;) {
 		int pi;
@@ -2556,6 +2547,13 @@ int main(void)
 			int rows = content_rows(), bot = bt + rows * FH;
 			int cx0 = content_x0(), cx1 = content_x1() - SBW;
 
+			if (!startup_done)
+				break;
+			if (skip_first_expose) {
+				skip_first_expose = 0;
+				if (e.x <= 0 && e.y <= 0 && e.x1 >= W && e.y1 >= H)
+					break;
+			}
 			nug_clip(win, e.x, e.y, e.x1, e.y1);
 			addr_drawn = 0;
 			ctrl_drawn_idx = -1;
@@ -2590,6 +2588,25 @@ int main(void)
 			int size_changed = (e.x1 != W || e.y1 != H);
 			int dirty = 0;
 
+			if (!startup_done) {
+				struct surf_session sess;
+
+				W = e.x1;
+				H = e.y1;
+				startup_done = 1;
+				skip_first_expose = 1;
+				if (prefs.restore_tabs && surf_session_load(&sess)) {
+					if (sess.ntabs > 1) {
+						draw_all();
+						rw_open(&sess);
+					} else {
+						restore_apply_session(&sess);
+					}
+				} else {
+					tab_new("about:home", 1);
+				}
+				break;
+			}
 			if (z != prefs.maximized) {
 				prefs.maximized = z;
 				dirty = 1;
@@ -2625,8 +2642,14 @@ int main(void)
 		case NUG_SIZE: {
 			int old_cols = content_cols();
 
+			if (e.x == W && e.y == H)
+				break;
 			W = e.x;
 			H = e.y;
+			if (!startup_done)
+				break;
+			addr_drawn = 0;
+			ctrl_drawn_idx = -1;
 			if (content_cols() != old_cols)
 				reflow_page();
 			else {
