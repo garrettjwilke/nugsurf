@@ -10,9 +10,6 @@
 
 #define CFG_ROOT	"/root/.config"
 #define CFG_DIR		"/root/.config/nugsurf"
-#define CFG_CACHE	"/root/.config/nugsurf/cache"
-#define TMP_CACHE	"/tmp/nugsurf-cache"
-#define CACHE_MAX_BODY	(96 * 1024)
 #define CFG_PREFS	"/root/.config/nugsurf/prefs"
 #define CFG_SESSION	"/root/.config/nugsurf/session"
 #define PREFS_TMP	"/tmp/.nugsurf-prefs"
@@ -55,10 +52,15 @@ void prefs_init(struct nugsurf_prefs *p)
 	p->img_max_h = 260;
 
 	p->restore_tabs = 1;
+	p->save_tabs_on_quit = 0;
+	p->session_save_all = 0;
+	p->prompt_save_sess = 1;
+	p->prompt_restore_tabs = 1;
 	p->remember_win = 1;
 	p->remember_sb = 1;
 	p->bm_open = 0;
 	p->bm_w = BM_SIDEBAR_W_DEF;
+	p->sb_mode = 0;
 	p->maximized = 0;
 	p->win_x = NUG_POS_AUTO;
 	p->win_y = NUG_POS_AUTO;
@@ -80,6 +82,10 @@ static void clamp(struct nugsurf_prefs *p)
 	if (p->img_max_h != 160 && p->img_max_h != 260 && p->img_max_h != 360)
 		p->img_max_h = 260;
 	p->restore_tabs = p->restore_tabs ? 1 : 0;
+	p->save_tabs_on_quit = p->save_tabs_on_quit ? 1 : 0;
+	p->session_save_all = p->session_save_all ? 1 : 0;
+	p->prompt_save_sess = p->prompt_save_sess ? 1 : 0;
+	p->prompt_restore_tabs = p->prompt_restore_tabs ? 1 : 0;
 	p->remember_win = p->remember_win ? 1 : 0;
 	p->remember_sb = p->remember_sb ? 1 : 0;
 	p->bm_open = p->bm_open ? 1 : 0;
@@ -87,6 +93,8 @@ static void clamp(struct nugsurf_prefs *p)
 		p->bm_w = BM_SIDEBAR_W_MIN;
 	if (p->bm_w > BM_SIDEBAR_W_MAX)
 		p->bm_w = BM_SIDEBAR_W_MAX;
+	if (p->sb_mode < 0 || p->sb_mode > 2)
+		p->sb_mode = 0;
 	p->maximized = p->maximized ? 1 : 0;
 }
 
@@ -118,6 +126,14 @@ static void parse_prefs_buf(struct nugsurf_prefs *p, char *buf)
 			p->img_max_h = atoi(line + 10);
 		else if (strncmp(line, "restore_tabs=", 13) == 0)
 			p->restore_tabs = atoi(line + 13);
+		else if (strncmp(line, "save_tabs_on_quit=", 18) == 0)
+			p->save_tabs_on_quit = atoi(line + 18);
+		else if (strncmp(line, "session_save_all=", 17) == 0)
+			p->session_save_all = atoi(line + 17);
+		else if (strncmp(line, "prompt_save_sess=", 17) == 0)
+			p->prompt_save_sess = atoi(line + 17);
+		else if (strncmp(line, "prompt_restore_tabs=", 20) == 0)
+			p->prompt_restore_tabs = atoi(line + 20);
 		else if (strncmp(line, "remember_win=", 13) == 0)
 			p->remember_win = atoi(line + 13);
 		else if (strncmp(line, "remember_sb=", 12) == 0)
@@ -126,6 +142,8 @@ static void parse_prefs_buf(struct nugsurf_prefs *p, char *buf)
 			p->bm_open = atoi(line + 8);
 		else if (strncmp(line, "bm_w=", 5) == 0)
 			p->bm_w = atoi(line + 5);
+		else if (strncmp(line, "sb_mode=", 8) == 0)
+			p->sb_mode = atoi(line + 8);
 		else if (strncmp(line, "maximized=", 10) == 0)
 			p->maximized = atoi(line + 10);
 		else if (strncmp(line, "win_x=", 6) == 0)
@@ -231,10 +249,15 @@ int prefs_save(const struct nugsurf_prefs *p)
 		     "img_placeholders=%d\n"
 		     "img_max_h=%d\n"
 		     "restore_tabs=%d\n"
+		     "save_tabs_on_quit=%d\n"
+		     "session_save_all=%d\n"
+		     "prompt_save_sess=%d\n"
+		     "prompt_restore_tabs=%d\n"
 		     "remember_win=%d\n"
 		     "remember_sb=%d\n"
 		     "bm_open=%d\n"
 		     "bm_w=%d\n"
+		     "sb_mode=%d\n"
 		     "maximized=%d\n"
 		     "win_x=%d\n"
 		     "win_y=%d\n"
@@ -242,8 +265,10 @@ int prefs_save(const struct nugsurf_prefs *p)
 		     "win_h=%d\n",
 		     c.scroll_lines, c.https_frogfind, c.underline_links, c.open_tabs_bg,
 		     c.inline_imgs, c.img_placeholders, c.img_max_h,
-		     c.restore_tabs, c.remember_win, c.remember_sb,
-		     c.bm_open, c.bm_w, c.maximized,
+		     c.restore_tabs, c.save_tabs_on_quit, c.session_save_all,
+		     c.prompt_save_sess, c.prompt_restore_tabs,
+		     c.remember_win, c.remember_sb,
+		     c.bm_open, c.bm_w, c.sb_mode, c.maximized,
 		     c.win_x, c.win_y, c.win_w, c.win_h);
 	if (root_writable()) {
 		prefs_cfg_dir();
@@ -360,143 +385,4 @@ void surf_session_clear(void)
 		unlink(CFG_SESSION);
 	if (!prefs_home_ok())
 		nug_disk("x\t" SESS_HFS, NULL, NULL);
-}
-
-static unsigned long url_hash(const char *s)
-{
-	unsigned long h = 2166136261UL;
-
-	while (*s) {
-		h ^= (unsigned char)*s++;
-		h *= 16777619UL;
-	}
-	return h;
-}
-
-static const char *cache_dir(void)
-{
-	if (root_writable()) {
-		prefs_cfg_dir();
-		mkdir(CFG_CACHE, 0755);
-		return CFG_CACHE;
-	}
-	mkdir(TMP_CACHE, 0755);
-	return TMP_CACHE;
-}
-
-int surf_cache_put(const char *req_url, const char *final_url, const char *mime,
-		   const unsigned char *body, int blen)
-{
-	char path[160], hdr[1200];
-	int fd, hlen, ok;
-
-	if (!req_url || !req_url[0] || !body || blen <= 0 || blen > CACHE_MAX_BODY)
-		return -1;
-	snprintf(path, sizeof(path), "%s/%08lx.dat", cache_dir(), url_hash(req_url));
-	hlen = snprintf(hdr, sizeof(hdr), "%s\n%s\n%s\n",
-			req_url,
-			(final_url && final_url[0]) ? final_url : req_url,
-			(mime && mime[0]) ? mime : "text/html");
-	if (hlen <= 0 || hlen >= (int)sizeof(hdr))
-		return -1;
-	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	if (fd < 0)
-		return -1;
-	ok = (write(fd, hdr, (size_t)hlen) == hlen &&
-	      write(fd, body, (size_t)blen) == blen);
-	close(fd);
-	if (!ok) {
-		unlink(path);
-		return -1;
-	}
-	return 0;
-}
-
-int surf_cache_get(const char *req_url, char *final_url, int furl_max,
-		   char *mime, int mime_max, unsigned char **body_out, int *blen_out)
-{
-	char path[160];
-	struct stat st;
-	int fd, n, i, nl[3], nfound = 0, blen;
-	unsigned char *raw, *body;
-
-	if (!req_url || !req_url[0] || !body_out || !blen_out)
-		return 0;
-	snprintf(path, sizeof(path), "%s/%08lx.dat", cache_dir(), url_hash(req_url));
-	if (stat(path, &st) < 0 || st.st_size <= 4 || st.st_size > CACHE_MAX_BODY + 1200)
-		return 0;
-	raw = malloc((size_t)st.st_size + 1);
-	if (!raw)
-		return 0;
-	fd = open(path, O_RDONLY);
-	if (fd < 0) {
-		free(raw);
-		return 0;
-	}
-	n = (int)read(fd, raw, (size_t)st.st_size);
-	close(fd);
-	if (n <= 4) {
-		free(raw);
-		return 0;
-	}
-	for (i = 0; i < n && nfound < 3; i++) {
-		if (raw[i] == '\n')
-			nl[nfound++] = i;
-	}
-	if (nfound < 3) {
-		free(raw);
-		return 0;
-	}
-	raw[nl[0]] = 0;
-	raw[nl[1]] = 0;
-	raw[nl[2]] = 0;
-	if (strcmp((char *)raw, req_url) != 0) {
-		free(raw);
-		return 0;
-	}
-	blen = n - (nl[2] + 1);
-	if (blen <= 0) {
-		free(raw);
-		return 0;
-	}
-	body = malloc((size_t)blen + 1);
-	if (!body) {
-		free(raw);
-		return 0;
-	}
-	memcpy(body, raw + nl[2] + 1, (size_t)blen);
-	body[blen] = 0;
-	if (final_url && furl_max > 0)
-		snprintf(final_url, (size_t)furl_max, "%s", (char *)(raw + nl[0] + 1));
-	if (mime && mime_max > 0)
-		snprintf(mime, (size_t)mime_max, "%s", (char *)(raw + nl[1] + 1));
-	free(raw);
-	*body_out = body;
-	*blen_out = blen;
-	return 1;
-}
-
-static void clear_dir_files(const char *dir)
-{
-	DIR *d = opendir(dir);
-	struct dirent *de;
-
-	if (!d)
-		return;
-	while ((de = readdir(d)) != NULL) {
-		char full[256];
-
-		if (de->d_name[0] == '.')
-			continue;
-		snprintf(full, sizeof(full), "%s/%s", dir, de->d_name);
-		unlink(full);
-	}
-	closedir(d);
-}
-
-void surf_cache_clear(void)
-{
-	if (root_writable())
-		clear_dir_files(CFG_CACHE);
-	clear_dir_files(TMP_CACHE);
 }

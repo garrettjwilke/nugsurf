@@ -21,12 +21,19 @@ struct nugsurf_prefs {
 	int img_placeholders;	/* 1 (default): draw framed placeholder boxes */
 	int img_max_h;		/* 160 / 260 (default) / 360 px */
 
-	/* General / Window / Sidebar / Session */
+	/* Sessions & Saved Sites */
 	int restore_tabs;	/* 1 (default): restore open tabs on launch */
+	int save_tabs_on_quit;	/* 0 (default): save all open tabs offline on clean quit */
+	int session_save_all;	/* 0 (default): save all pages when saving a session */
+	int prompt_save_sess;	/* 1 (default): ask to save current session on switch */
+	int prompt_restore_tabs;/* 1 (default): ask before restoring >1 saved tabs */
+
+	/* Window & Sidebar */
 	int remember_win;	/* 1 (default): remember window bounds & maximize */
-	int remember_sb;	/* 1 (default): remember bookmarks sidebar open/width */
-	int bm_open;		/* 0/1: bookmarks sidebar expanded */
-	int bm_w;		/* bookmarks sidebar width in px */
+	int remember_sb;	/* 1 (default): remember sidebar open/width/mode */
+	int bm_open;		/* 0/1: left sidebar expanded */
+	int bm_w;		/* left sidebar width in px */
+	int sb_mode;		/* 0=Bookmarks, 1=Sessions, 2=Saved Sites */
 	int maximized;		/* 0/1: open maximized without titlebar */
 	int win_x, win_y;	/* saved normal window position (NUG_POS_AUTO if unset) */
 	int win_w, win_h;	/* saved normal window size (0 if unset) */
@@ -51,13 +58,6 @@ int prefs_save(const struct nugsurf_prefs *p);	/* 0 ok */
 int surf_session_load(struct surf_session *s);	/* 1 loaded, 0 none */
 int surf_session_save(const struct surf_session *s);
 void surf_session_clear(void);
-
-/* Simple disk cache for fast session restore, tab switching, and Back/Forward. */
-int surf_cache_put(const char *req_url, const char *final_url, const char *mime,
-		   const unsigned char *body, int blen);
-int surf_cache_get(const char *req_url, char *final_url, int furl_max,
-		   char *mime, int mime_max, unsigned char **body_out, int *blen_out);
-void surf_cache_clear(void);
 
 /* 1 if /root is a writable home volume (HD10), else 0 */
 int prefs_home_ok(void);

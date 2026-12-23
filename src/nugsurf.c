@@ -22,6 +22,8 @@
 #include "html.h"
 #include "bookmarks.h"
 #include "prefs.h"
+#include "cache.h"
+#include "sessions.h"
 #include "img.h"
 #include "nug_ui_icons.h"
 
@@ -38,7 +40,7 @@
 /* Toolbar button geometry */
 #define TB_BTN_W	18
 #define TB_GAP		2
-#define TB_COUNT	6
+#define TB_COUNT	7
 enum {
 	TB_SIDEBAR = 0,
 	TB_BACK,
@@ -46,6 +48,20 @@ enum {
 	TB_RELOAD,
 	TB_STOP,
 	TB_HOME,
+	TB_SAVE_SITE,
+};
+
+/* Sidebar mode header, label strip, Sessions bar & Saved Sites search box */
+#define SB_TABS_H	20
+#define SB_LABEL_H	16
+#define SB_HDR_H	(SB_TABS_H + SB_LABEL_H)
+#define SB_SEARCH_H	22
+#define SB_SESS_BAR_H	48
+#define SWS_NEW_SESSION	(-2)
+enum {
+	SB_BOOKMARKS = 0,
+	SB_SESSIONS = 1,
+	SB_SAVED = 2,
 };
 
 enum {
@@ -53,7 +69,8 @@ enum {
 };
 
 enum {
-	M_STOP = 1, M_HOME, M_SAVEPAGE, M_NEWTAB, M_CLOSETAB, M_BACK, M_FORWARD, M_RELOAD, M_OPENLOC,
+	M_STOP = 1, M_HOME, M_SAVEPAGE, M_SAVE_SITE, M_SAVE_SESS, M_NEWTAB, M_CLOSETAB,
+	M_BACK, M_FORWARD, M_RELOAD, M_OPENLOC,
 	M_BOOKMARK, M_BOOKMARKS, M_SAVEPIC, M_SETTINGS,
 	/* Context menu ids */
 	M_CTX_OPEN = 100,
@@ -63,6 +80,13 @@ enum {
 	M_CTX_SAVEIMG,
 	M_CTX_BM_OPEN,
 	M_CTX_BM_DEL,
+	M_CTX_SESS_LOAD,
+	M_CTX_SESS_OVERWRITE,
+	M_CTX_SESS_DEL,
+	M_CTX_SAVED_OPEN,
+	M_CTX_SAVED_NEWTAB,
+	M_CTX_SAVED_REFRESH,
+	M_CTX_SAVED_DEL,
 	M_CTX_OPT_BASE = 200,		/* + option index for <select> popup */
 };
 
@@ -103,6 +127,13 @@ static int ctrl_held = -1;		/* pressed HTML submit/reset button index */
 static int loading;
 static volatile int stop_flag;
 
+static void set_loading(int on)
+{
+	loading = on ? 1 : 0;
+	if (win > 0)
+		nug_busy(win, on ? NUG_BUSY_BLOCK : NUG_BUSY_NONE);
+}
+
 struct nf_run_ctx {
 	int win, x, y;
 	const char *s;
@@ -142,9 +173,17 @@ static int ntabs, cur_tab;
 static int pending_top_line = -1;
 static struct nug_tabbar tabbar;
 
-/* Bookmarks & shared SDK sidebar */
+/* Bookmarks, Sessions, Saved Sites & shared SDK sidebar */
 static struct bookmarks bms;
+static struct cache_index gcache;
+static struct session_list gsess;
 static struct nug_sidebar bm_sb;
+static char sb_search_buf[64];
+static struct nf sb_search_nf;
+static int focus_sb_search;
+static int sb_filtered[CACHE_MAX];
+static int sb_nfiltered;
+static int sb_sess_sel = -1;
 static struct nugsurf_prefs prefs;
 static struct pic pics[PIC_MAX];
 static int npics;
@@ -152,7 +191,45 @@ static int npics;
 /* Context menu state */
 static char ctx_url[ADDR_MAX];
 static int ctx_bm_idx = -1;
+static int ctx_sess_idx = -1;
+static int ctx_saved_idx = -1;
 static int ctx_select_ctrl = -1;
+
+/* Switch Session & Save Session modal state */
+#define SWS_W		296
+#define SWS_H		108
+#define SWS_BTN_W	82
+#define SWS_BTN_H	20
+#define SWS_BTN_Y	(SWS_H - 30)
+#define SWS_SAVE_X	(SWS_W - 14 - SWS_BTN_W)
+#define SWS_DONT_X	(SWS_SAVE_X - 10 - SWS_BTN_W)
+#define SWS_CANCEL_X	(SWS_DONT_X - 10 - SWS_BTN_W)
+static int sws_win = -1;
+static int sws_held = -1;
+static int sws_target = -1;
+
+#define SVS_W		290
+#define SVS_H		236
+#define SVS_LIST_X	12
+#define SVS_LIST_Y	28
+#define SVS_LIST_W	(SVS_W - 24)
+#define SVS_LIST_ROW	15
+#define SVS_LIST_VIS	5
+#define SVS_LIST_H	(SVS_LIST_ROW * SVS_LIST_VIS + 4)
+#define SVS_NAME_Y	(SVS_LIST_Y + SVS_LIST_H + 22)
+#define SVS_CHK_Y	(SVS_NAME_Y + 26)
+#define SVS_BTN_Y	(SVS_H - 30)
+#define SVS_BTN_W	78
+#define SVS_BTN_H	20
+#define SVS_SAVE_X	(SVS_W - 12 - SVS_BTN_W)
+#define SVS_CANCEL_X	(SVS_SAVE_X - 10 - SVS_BTN_W)
+static int svs_win = -1;
+static int svs_held = -1;
+static int svs_top, svs_sel = -1;
+static int svs_save_all;
+static int svs_after_target = -1;
+static char svs_name[48];
+static struct nf svs_nf;
 
 /* Settings window state (shared SDK nugsettings) */
 static int swin = -1;
@@ -200,6 +277,12 @@ static void open_picture(const char *url);
 static void download_open(unsigned char *data, int len, const char *filename, const char *mime);
 static void save_url_as(const char *url);
 static void session_save_now(void);
+static void sb_refresh_filter(void);
+static void draw_sidebar(void);
+static void svs_open(int after_target);
+static void sws_open(int target_idx);
+static void session_load_named(int idx);
+static void toggle_save_site(void);
 
 static int body_top(void)
 {
@@ -269,6 +352,8 @@ static int tb_btn_enabled(int idx)
 		return hist_i + 1 < hist_n;
 	if (idx == TB_STOP)
 		return loading != 0;
+	if (idx == TB_SAVE_SITE)
+		return raw_doc != NULL && raw_doc_len > 0 && cur_url[0] && !url_is_local(cur_url);
 	return 1;
 }
 
@@ -340,6 +425,11 @@ static void draw_tb_btn(int idx)
 		ic = &icon_close;
 	else if (idx == TB_HOME)
 		ic = &icon_home;
+	else if (idx == TB_SAVE_SITE) {
+		ic = &icon_save;
+		if (en && cache_find_url(&gcache, cur_url) >= 0)
+			down = 1;
+	}
 	nug_icon_btn(win, x, y, TB_BTN_W, h, ic, down, en);
 }
 
@@ -373,12 +463,53 @@ static void draw_chrome(void)
 	draw_status_bar();
 }
 
+static int sb_list_y0(void)
+{
+	int extra = 0;
+
+	if (prefs.sb_mode == SB_SESSIONS)
+		extra = SB_SESS_BAR_H;
+	else if (prefs.sb_mode == SB_SAVED)
+		extra = SB_SEARCH_H;
+	return body_top() + SB_HDR_H + extra;
+}
+
+static void sb_refresh_filter(void)
+{
+	sb_nfiltered = cache_filter(&gcache, sb_search_buf, sb_filtered, CACHE_MAX);
+}
+
 static const char *bm_label_cb(int idx, void *ctx)
 {
+	static char tmp[80];
+
 	(void)ctx;
-	if (idx < 0 || idx >= bms.n)
+	if (prefs.sb_mode == SB_BOOKMARKS) {
+		if (idx < 0 || idx >= bms.n)
+			return "";
+		return bms.item[idx].title[0] ? bms.item[idx].title : bms.item[idx].url;
+	}
+	if (prefs.sb_mode == SB_SESSIONS) {
+		if (idx < 0 || idx >= gsess.n)
+			return "";
+		snprintf(tmp, sizeof(tmp), "%s (%d)%s",
+			 gsess.item[idx].name, gsess.item[idx].ntabs,
+			 gsess.item[idx].save_all ? " [S]" : "");
+		return tmp;
+	}
+	/* SB_SAVED */
+	if (idx < 0 || idx >= sb_nfiltered)
 		return "";
-	return bms.item[idx].title[0] ? bms.item[idx].title : bms.item[idx].url;
+	{
+		const struct cache_entry *ce = &gcache.item[sb_filtered[idx]];
+		int kb = (ce->size + 1023) / 1024;
+
+		if (kb < 1)
+			kb = 1;
+		snprintf(tmp, sizeof(tmp), "%s (%dK)",
+			 ce->title[0] ? ce->title : ce->url, kb);
+		return tmp;
+	}
 }
 
 static const char *tab_label_cb(int idx, void *ctx)
@@ -391,6 +522,8 @@ static const char *tab_label_cb(int idx, void *ctx)
 	return tabs[idx].url[0] ? tabs[idx].url : "New Tab";
 }
 
+static void draw_sb_sess_bar(void);
+
 static void draw_tabs(void)
 {
 	if (ntabs <= 0)
@@ -401,6 +534,8 @@ static void draw_tabs(void)
 	tabbar.allow_close = ntabs > 1 ? 1 : 0;
 	tabbar.allow_plus = ntabs < SURF_TAB_MAX ? 1 : 0;
 	nug_tabs_draw(win, &tabbar, W, ntabs, cur_tab, -1, tab_label_cb, NULL);
+	if (prefs.bm_open && prefs.sb_mode == SB_SESSIONS)
+		draw_sb_sess_bar();
 }
 
 static void tab_sync_out(void)
@@ -508,6 +643,7 @@ static void tab_close(int idx)
 		return;
 	}
 	tab_sync_out();
+	cache_stage_shift(idx, ntabs);
 	memmove(&tabs[idx], &tabs[idx + 1], (size_t)(ntabs - idx - 1) * sizeof(tabs[0]));
 	ntabs--;
 	if (idx < cur_tab) {
@@ -528,21 +664,150 @@ static void tab_close(int idx)
 	session_save_now();
 }
 
+static void draw_sb_icon_btn(int x, int y, int w, int h,
+			     const struct nug_icon *ic, const char *label,
+			     int enabled)
+{
+	int sfh = nug_font_h(NUG_SYSTEM);
+	int lx, avail, fit;
+
+	nug_fill(win, x, y, x + w, y + h, NUG_WHITE);
+	nug_rrect(win, x, y, w, h);
+	if (ic)
+		nug_icon_draw(win, x + 5, y + (h - ic->h) / 2, ic, 0);
+	lx = x + (ic ? 5 + ic->w + 4 : 6);
+	avail = (x + w - 4) - lx;
+	if (label && label[0] && avail > 4) {
+		fit = nug_text_fit(NUG_SYSTEM, label, (int)strlen(label), avail);
+		nug_text(win, lx, y + (h - sfh) / 2 + 1, NUG_SYSTEM,
+			 NUG_TEXT_BLACK, label, fit);
+	}
+	if (!enabled)
+		nug_fill(win, x + 1, y + 1, x + w - 1, y + h - 1, NUG_DIM);
+}
+
+static void draw_sb_sess_bar(void)
+{
+	struct nug_sb_rects r;
+	int y0, sw, hw, rx;
+	char slbl[32];
+
+	if (!prefs.bm_open || prefs.sb_mode != SB_SESSIONS)
+		return;
+	get_layout(&r);
+	if (r.sb_x1 <= r.sb_x0 + 12)
+		return;
+	y0 = body_top() + SB_HDR_H;
+	sw = (r.sb_x1 - r.sb_x0) - 8;
+	nug_fill(win, r.sb_x0, y0, r.sb_x1, y0 + SB_SESS_BAR_H, NUG_WHITE);
+	snprintf(slbl, sizeof(slbl), "Save Current (%d)", ntabs);
+	draw_sb_icon_btn(r.sb_x0 + 4, y0 + 3, sw, 20, &icon_save, slbl, 1);
+	hw = (sw - 4) / 2;
+	rx = r.sb_x0 + 4 + hw + 4;
+	draw_sb_icon_btn(r.sb_x0 + 4, y0 + 25, hw, 20, &icon_folder_plus, "New", 1);
+	draw_sb_icon_btn(rx, y0 + 25, sw - hw - 4, 20, &icon_folder_open, "Open",
+			 sb_sess_sel >= 0 && sb_sess_sel < gsess.n);
+	nug_fill(win, r.sb_x0, y0 + SB_SESS_BAR_H - 1, r.sb_x1, y0 + SB_SESS_BAR_H, NUG_BLACK);
+	nug_fill(win, r.sb_x1 - 1, y0, r.sb_x1, y0 + SB_SESS_BAR_H, NUG_BLACK);
+}
+
+static void draw_sb_search(void)
+{
+	struct nug_sb_rects r;
+	int y0;
+
+	if (!prefs.bm_open || prefs.sb_mode != SB_SAVED)
+		return;
+	get_layout(&r);
+	if (r.sb_x1 <= r.sb_x0 + 28)
+		return;
+	y0 = body_top() + SB_HDR_H;
+	nug_fill(win, r.sb_x0, y0, r.sb_x1, y0 + SB_SEARCH_H, NUG_WHITE);
+	nug_icon_draw(win, r.sb_x0 + 4, y0 + (SB_SEARCH_H - icon_search.h) / 2,
+		      &icon_search, 0);
+	nug_tbox_draw(win, &sb_search_nf, r.sb_x0 + 19, y0 + 2,
+		      (r.sb_x1 - r.sb_x0) - 23, SB_SEARCH_H - 4, focus_sb_search, 0);
+	nug_fill(win, r.sb_x0, y0 + SB_SEARCH_H - 1, r.sb_x1, y0 + SB_SEARCH_H, NUG_BLACK);
+	nug_fill(win, r.sb_x1 - 1, y0, r.sb_x1, y0 + SB_SEARCH_H, NUG_BLACK);
+}
+
 static void draw_sidebar(void)
 {
-	int i;
+	struct nug_sb_rects r;
+	int i, hy0 = body_top(), bw, ly, sfh = nug_font_h(NUG_SYSTEM);
+	static const struct nug_icon *const icons[3] = {
+		&icon_bookmark, &icon_files, &icon_database
+	};
+	static const char *const titles[3] = {
+		"Bookmarks", "Sessions", "Saved Sites"
+	};
+	const char *ttl;
+	int tfit, tw, tx;
 
 	bm_sb.open = prefs.bm_open;
 	bm_sb.width = prefs.bm_w;
-	bm_sb.count = bms.n;
-	bm_sb.active = -1;
-	for (i = 0; i < bms.n; i++) {
-		if (strcmp(bms.item[i].url, cur_url) == 0) {
-			bm_sb.active = i;
-			break;
+	if (!bm_sb.open)
+		return;
+	get_layout(&r);
+	if (r.sb_x1 <= r.sb_x0)
+		return;
+
+	/* 3-mode icon header strip: Bookmarks | Sessions | Saved Sites */
+	nug_fill(win, r.sb_x0, hy0, r.sb_x1, hy0 + SB_HDR_H, NUG_WHITE);
+	nug_fill(win, r.sb_x1 - 1, hy0, r.sb_x1, hy0 + SB_HDR_H, NUG_BLACK);
+	bw = (r.sb_x1 - r.sb_x0 - 8) / 3;
+	if (bw < 18)
+		bw = 18;
+	for (i = 0; i < 3; i++) {
+		int bx = r.sb_x0 + 3 + i * (bw + 1);
+
+		nug_icon_btn(win, bx, hy0 + 2, bw, SB_TABS_H - 4, icons[i],
+			     prefs.sb_mode == i, 1);
+	}
+
+	/* Active tab label strip underneath icons */
+	ly = hy0 + SB_TABS_H;
+	ttl = (prefs.sb_mode >= 0 && prefs.sb_mode <= 2) ? titles[prefs.sb_mode] : titles[0];
+	tfit = nug_text_fit(NUG_SYSTEM, ttl, (int)strlen(ttl), (r.sb_x1 - r.sb_x0) - 10);
+	tw = nug_text_w(NUG_SYSTEM, ttl, tfit);
+	tx = r.sb_x0 + ((r.sb_x1 - r.sb_x0 - 1) - tw) / 2;
+	if (tx < r.sb_x0 + 4)
+		tx = r.sb_x0 + 4;
+	nug_text(win, tx, ly + (SB_LABEL_H - sfh) / 2, NUG_SYSTEM, NUG_TEXT_BLACK, ttl, tfit);
+	nug_text(win, tx + 1, ly + (SB_LABEL_H - sfh) / 2, NUG_SYSTEM, NUG_TEXT_BLACK, ttl, tfit);
+	nug_fill(win, r.sb_x0, hy0 + SB_HDR_H - 1, r.sb_x1, hy0 + SB_HDR_H, NUG_BLACK);
+
+	if (prefs.sb_mode == SB_SAVED) {
+		sb_refresh_filter();
+		draw_sb_search();
+		bm_sb.count = sb_nfiltered;
+		bm_sb.empty_msg = sb_search_buf[0] ? "No matches" : "No saved sites";
+		bm_sb.active = -1;
+		for (i = 0; i < sb_nfiltered; i++) {
+			if (strcmp(gcache.item[sb_filtered[i]].url, cur_url) == 0) {
+				bm_sb.active = i;
+				break;
+			}
+		}
+	} else if (prefs.sb_mode == SB_SESSIONS) {
+		if (sb_sess_sel >= gsess.n)
+			sb_sess_sel = gsess.n - 1;
+		draw_sb_sess_bar();
+		bm_sb.count = gsess.n;
+		bm_sb.empty_msg = "No saved sessions";
+		bm_sb.active = sb_sess_sel;
+	} else {
+		bm_sb.count = bms.n;
+		bm_sb.empty_msg = "No bookmarks";
+		bm_sb.active = -1;
+		for (i = 0; i < bms.n; i++) {
+			if (strcmp(bms.item[i].url, cur_url) == 0) {
+				bm_sb.active = i;
+				break;
+			}
 		}
 	}
-	nug_sb_draw(win, &bm_sb, W, body_top(), H - chrome_bot, bm_label_cb, NULL);
+	nug_sb_draw(win, &bm_sb, W, sb_list_y0(), H - chrome_bot, bm_label_cb, NULL);
 }
 
 /* ---- Main page scrollbar ---- */
@@ -956,6 +1221,8 @@ static void load_inline_images(int progressive)
 		return;
 	if (max_w < 32)
 		max_w = 32;
+	if (win > 0)
+		nug_busy(win, NUG_BUSY_BLOCK);
 	for (i = 0; i < page.nimgs; i++) {
 		struct html_img *I = &page.imgs[i];
 		unsigned char *body = NULL;
@@ -1018,6 +1285,8 @@ static void load_inline_images(int progressive)
 			}
 		}
 	}
+	if (win > 0 && !loading)
+		nug_busy(win, NUG_BUSY_NONE);
 }
 
 /* ---- Reflow helper (window resize or sidebar toggle/resize) ---- */
@@ -1248,17 +1517,17 @@ static void open_picture(const char *url)
 		snprintf(fetch, sizeof(fetch), "%s", url);
 
 	set_status(url_is_local(fetch) ? "Opening picture..." : "Fetching picture...");
-	loading = 1;
+	set_loading(1);
 	stop_flag = 0;
 	draw_chrome();
 	nug_wait_ready();
 	if (url_get(fetch, &body, &blen, &info, err, sizeof(err), status_cb, NULL, &stop_flag) != HTTP_OK) {
-		loading = 0;
+		set_loading(0);
 		set_status(err[0] ? err : "Couldn't open that picture.");
 		draw_chrome();
 		return;
 	}
-	loading = 0;
+	set_loading(0);
 	open_picture_from_bytes(body, blen, info.filename);
 	free(body);
 }
@@ -1574,17 +1843,17 @@ static void save_url_as(const char *url)
 		snprintf(fetch, sizeof(fetch), "%s", url);
 
 	set_status("Downloading...");
-	loading = 1;
+	set_loading(1);
 	stop_flag = 0;
 	draw_chrome();
 	nug_wait_ready();
 	if (url_get(fetch, &body, &blen, &info, err, sizeof(err), status_cb, NULL, &stop_flag) != HTTP_OK) {
-		loading = 0;
+		set_loading(0);
 		set_status(err[0] ? err : "Download failed.");
 		draw_chrome();
 		return;
 	}
-	loading = 0;
+	set_loading(0);
 	draw_chrome();
 	download_open(body, blen, info.filename, info.content_type);
 }
@@ -1634,7 +1903,7 @@ static void show_https_notice(const char *https_url)
 }
 
 static void handle_response(unsigned char *body, int blen, const struct http_info *info,
-			    const char *req_url, int push)
+			    const char *req_url, int push, int from_saved)
 {
 	const char *final_u = (info && info->final_url[0]) ? info->final_url : req_url;
 	const char *mime = (info && info->content_type[0]) ? info->content_type : "";
@@ -1680,13 +1949,13 @@ static void handle_response(unsigned char *body, int blen, const struct http_inf
 		nug_title(win, page.title[0] ? page.title : "nugsurf");
 		if (push)
 			hist_push(final_u);
-		if (!url_is_local(req_url)) {
-			surf_cache_put(req_url, final_u, mime, body, blen);
-			if (strcmp(final_u, req_url) != 0)
-				surf_cache_put(final_u, final_u, mime, body, blen);
-		}
+		if (!url_is_local(req_url))
+			cache_stage_put(cur_tab, req_url, final_u, page.title, mime, body, blen);
 		tab_sync_out();
-		snprintf(kb, sizeof(kb), "%d KB", (blen + 1023) / 1024);
+		if (from_saved)
+			snprintf(kb, sizeof(kb), "[Saved] %d KB", (blen + 1023) / 1024);
+		else
+			snprintf(kb, sizeof(kb), "%d KB", (blen + 1023) / 1024);
 		set_status(kb);
 		draw_all();
 		if (!is_plain && prefs.inline_imgs && page.nimgs > 0) {
@@ -1698,6 +1967,35 @@ static void handle_response(unsigned char *body, int blen, const struct http_inf
 	}
 }
 
+static void toggle_save_site(void)
+{
+	int idx;
+
+	if (!raw_doc || raw_doc_len <= 0 || !cur_url[0] || url_is_local(cur_url)) {
+		nug_beep();
+		return;
+	}
+	idx = cache_find_url(&gcache, cur_url);
+	if (idx >= 0) {
+		cache_del(&gcache, idx);
+		set_status("Removed from Saved Sites.");
+	} else {
+		if (cache_put(&gcache, cur_url, cur_url, page.title, raw_doc_mime,
+			      "Saved", (const unsigned char *)raw_doc, raw_doc_len) == 0) {
+			char m[64];
+
+			snprintf(m, sizeof(m), "Saved site (%d KB).", (raw_doc_len + 1023) / 1024);
+			set_status(m);
+		} else {
+			set_status("Couldn't save site (too large or disk full).");
+		}
+	}
+	draw_tb_btn(TB_SAVE_SITE);
+	draw_status_bar();
+	if (prefs.bm_open && prefs.sb_mode == SB_SAVED)
+		draw_sidebar();
+}
+
 static void navigate_post(const char *url, const char *post_body, int post_len)
 {
 	char err[160];
@@ -1705,14 +2003,14 @@ static void navigate_post(const char *url, const char *post_body, int post_len)
 	int blen = 0, rc;
 	struct http_info info;
 
-	loading = 1;
+	set_loading(1);
 	stop_flag = 0;
 	set_status("Submitting form...");
 	draw_chrome();
 	nug_wait_ready();
 	rc = http_post(url, post_body, post_len, &body, &blen, &info,
 		       err, sizeof(err), status_cb, NULL, &stop_flag);
-	loading = 0;
+	set_loading(0);
 	if (rc == HTTP_ERR_HTTPS) {
 		if (prefs.https_frogfind) {
 			char frog[512];
@@ -1729,7 +2027,7 @@ static void navigate_post(const char *url, const char *post_body, int post_len)
 		draw_chrome();
 		return;
 	}
-	handle_response(body, blen, &info, url, 1);
+	handle_response(body, blen, &info, url, 1, 0);
 }
 
 static void navigate_ex(const char *raw, int push, int use_cache)
@@ -1776,23 +2074,23 @@ static void navigate_ex(const char *raw, int push, int use_cache)
 
 	if (use_cache && !url_is_local(url)) {
 		memset(&info, 0, sizeof(info));
-		if (surf_cache_get(url, info.final_url, sizeof(info.final_url),
-				   info.content_type, sizeof(info.content_type),
-				   &body, &blen)) {
-			handle_response(body, blen, &info, url, push);
+		if (cache_get(&gcache, url, info.final_url, sizeof(info.final_url),
+			      info.content_type, sizeof(info.content_type),
+			      &body, &blen)) {
+			handle_response(body, blen, &info, url, push, 1);
 			return;
 		}
 	}
 
 fetch_again:
-	loading = 1;
+	set_loading(1);
 	if (!url_is_local(url)) {
 		set_status("Looking up...");
 		draw_chrome();
 		nug_wait_ready();
 	}
 	rc = url_get(url, &body, &blen, &info, err, sizeof(err), status_cb, NULL, &stop_flag);
-	loading = 0;
+	set_loading(0);
 	if (rc == HTTP_ERR_HTTPS) {
 		if (prefs.https_frogfind && !retried) {
 			retried = 1;
@@ -1807,7 +2105,7 @@ fetch_again:
 		draw_chrome();
 		return;
 	}
-	handle_response(body, blen, &info, url, push);
+	handle_response(body, blen, &info, url, push, 0);
 }
 
 static void navigate(const char *raw, int push)
@@ -2020,9 +2318,17 @@ static void scroll_page(int dir)
 
 static struct nf *active_nf(int *kind)
 {
+	if (svs_win >= 0) {
+		if (kind) *kind = 3;
+		return &svs_nf;
+	}
 	if (dwin >= 0) {
 		if (kind) *kind = 2;
 		return &dl_nf;
+	}
+	if (focus_sb_search && prefs.bm_open && prefs.sb_mode == SB_SAVED) {
+		if (kind) *kind = 4;
+		return &sb_search_nf;
 	}
 	if (focus_addr) {
 		if (kind) *kind = 0;
@@ -2039,9 +2345,16 @@ static struct nf *active_nf(int *kind)
 	return NULL;
 }
 
+static void svs_draw(void);
+
 static void redraw_active_nf(int kind)
 {
-	if (kind == 2)
+	if (kind == 3)
+		svs_draw();
+	else if (kind == 4) {
+		bm_sb.top = 0;
+		draw_sidebar();
+	} else if (kind == 2)
 		dl_draw();
 	else if (kind == 0)
 		draw_url_bar(0);
@@ -2055,6 +2368,7 @@ enum {
 	ST_PG_GENERAL = 0,
 	ST_PG_BROWSING,
 	ST_PG_IMAGES,
+	ST_PG_SESSIONS,
 	ST_PG_PRIVACY,
 	ST_NPG
 };
@@ -2070,16 +2384,21 @@ enum {
 	SH_INLINE_IMGS,
 	SH_IMG_PLACE,
 	SH_IMG_MAXH,
+	SH_SAVE_QUIT,
+	SH_SESS_SAVE_ALL,
+	SH_PROMPT_SESS,
+	SH_PROMPT_RESTORE,
 	SH_RESTORE_TABS,
 	SH_ACT_RESET_HOME,
+	SH_ACT_SAVE_SESS,
 	SH_ACT_CLR_HIST,
 	SH_ACT_CLR_SESS,
 	SH_ACT_CLR_BM,
-	SH_ACT_CLR_CACHE,
+	SH_ACT_CLR_SAVED,
 };
 
 static const char *const st_page_names[ST_NPG] = {
-	"General", "Browsing", "Images", "Privacy & Data"
+	"General", "Browsing", "Images", "Sessions", "Privacy & Data"
 };
 
 static void sw_draw(void)
@@ -2156,6 +2475,22 @@ static void sw_draw(void)
 				     lab, SH_IMG_MAXH, mh_opts[i]);
 			x += 82;
 		}
+	} else if (st_ui.page == ST_PG_SESSIONS) {
+		y = 32;
+		nug_st_checkbox(&st_ui, 0, y, st_draft.save_tabs_on_quit,
+				"Save all open tabs on quit", SH_SAVE_QUIT, 0);
+		y += rh + 2;
+		nug_st_checkbox(&st_ui, 0, y, st_draft.session_save_all,
+				"Save all session pages by default", SH_SESS_SAVE_ALL, 0);
+		y += rh + 2;
+		nug_st_checkbox(&st_ui, 0, y, st_draft.prompt_save_sess,
+				"Ask to save session when switching", SH_PROMPT_SESS, 0);
+		y += rh + 2;
+		nug_st_checkbox(&st_ui, 0, y, st_draft.prompt_restore_tabs,
+				"Ask before restoring multiple tabs", SH_PROMPT_RESTORE, 0);
+		y += rh + 14;
+		nug_st_button(&st_ui, 0, y, 160, NUG_ST_ACT_H,
+			      "Save Current Session...", SH_ACT_SAVE_SESS, 0);
 	} else {
 		y = 32;
 		nug_st_checkbox(&st_ui, 0, y, st_draft.restore_tabs,
@@ -2171,7 +2506,7 @@ static void sw_draw(void)
 		nug_st_button(&st_ui, 0, y, 128, NUG_ST_ACT_H,
 			      "Clear Bookmarks", SH_ACT_CLR_BM, 0);
 		nug_st_button(&st_ui, 138, y, 136, NUG_ST_ACT_H,
-			      "Clear Page Cache", SH_ACT_CLR_CACHE, 0);
+			      "Clear Saved Sites", SH_ACT_CLR_SAVED, 0);
 		if (st_msg[0])
 			nug_st_text(&st_ui, 0, y + 28, st_msg);
 	}
@@ -2277,7 +2612,15 @@ static int settings_event(struct nug_event *e)
 			case SH_SCROLL:        st_draft.scroll_lines = hv; break;
 			case SH_INLINE_IMGS:   st_draft.inline_imgs = !st_draft.inline_imgs; break;
 			case SH_IMG_PLACE:     st_draft.img_placeholders = !st_draft.img_placeholders; break;
-			case SH_IMG_MAXH:      st_draft.img_max_h = hv; break;
+			case SH_IMG_MAXH:       st_draft.img_max_h = hv; break;
+			case SH_SAVE_QUIT:      st_draft.save_tabs_on_quit = !st_draft.save_tabs_on_quit; break;
+			case SH_SESS_SAVE_ALL:  st_draft.session_save_all = !st_draft.session_save_all; break;
+			case SH_PROMPT_SESS:    st_draft.prompt_save_sess = !st_draft.prompt_save_sess; break;
+			case SH_PROMPT_RESTORE: st_draft.prompt_restore_tabs = !st_draft.prompt_restore_tabs; break;
+			case SH_ACT_SAVE_SESS:
+				settings_close();
+				svs_open(-1);
+				return 1;
 			case SH_ACT_RESET_HOME:
 				if (prefs_home_ok()) {
 					home_bundle_extract(HOME_DIR);
@@ -2309,9 +2652,12 @@ static int settings_event(struct nug_event *e)
 					draw_sidebar();
 				snprintf(st_msg, sizeof(st_msg), "Bookmarks cleared.");
 				break;
-			case SH_ACT_CLR_CACHE:
-				surf_cache_clear();
-				snprintf(st_msg, sizeof(st_msg), "Page cache cleared.");
+			case SH_ACT_CLR_SAVED:
+				cache_clear(&gcache);
+				draw_tb_btn(TB_SAVE_SITE);
+				if (prefs.bm_open && prefs.sb_mode == SB_SAVED)
+					draw_sidebar();
+				snprintf(st_msg, sizeof(st_msg), "Saved sites cleared.");
 				break;
 			}
 			sw_draw();
@@ -2445,6 +2791,403 @@ static int rw_event(struct nug_event *e)
 	}
 }
 
+/* ---- Named Session Switch & Save Modals ---- */
+
+static void session_start_new(void)
+{
+	struct surf_session s;
+
+	cache_stage_clear_all();
+	memset(&s, 0, sizeof(s));
+	s.ntabs = 1;
+	s.active = 0;
+	snprintf(s.tab[0].url, sizeof(s.tab[0].url), "about:home");
+	snprintf(s.tab[0].title, sizeof(s.tab[0].title), "nugsurf");
+	sb_sess_sel = -1;
+	restore_apply_session(&s);
+	if (prefs.bm_open && prefs.sb_mode == SB_SESSIONS)
+		draw_sidebar();
+}
+
+static void session_load_named(int idx)
+{
+	struct surf_session s;
+	int i;
+
+	if (idx == SWS_NEW_SESSION) {
+		session_start_new();
+		return;
+	}
+	if (idx < 0 || idx >= gsess.n)
+		return;
+	cache_stage_clear_all();
+	memset(&s, 0, sizeof(s));
+	s.ntabs = gsess.item[idx].ntabs;
+	s.active = gsess.item[idx].active;
+	for (i = 0; i < s.ntabs && i < SURF_TAB_MAX; i++)
+		s.tab[i] = gsess.item[idx].tab[i];
+	restore_apply_session(&s);
+	if (prefs.bm_open && prefs.sb_mode == SB_SESSIONS)
+		draw_sidebar();
+}
+
+static void save_current_as_session(const char *name, int save_all)
+{
+	struct saved_session s;
+	int i;
+
+	tab_sync_out();
+	memset(&s, 0, sizeof(s));
+	snprintf(s.name, sizeof(s.name), "%s", name);
+	s.save_all = save_all ? 1 : 0;
+	s.active = cur_tab;
+	s.ntabs = ntabs;
+	for (i = 0; i < ntabs && i < SURF_TAB_MAX; i++) {
+		snprintf(s.tab[i].url, sizeof(s.tab[0].url), "%s",
+			 tabs[i].url[0] ? tabs[i].url : "about:home");
+		snprintf(s.tab[i].title, sizeof(s.tab[0].title), "%s",
+			 tabs[i].title[0] ? tabs[i].title : "nugsurf");
+		s.tab[i].top_line = tabs[i].top_line;
+	}
+	if (save_all) {
+		for (i = 0; i < ntabs; i++)
+			cache_stage_commit(&gcache, i, s.name);
+	}
+	if (sessions_save(&gsess, &s) == 0) {
+		char m[80];
+
+		snprintf(m, sizeof(m), "Saved session \"%s\".", s.name);
+		set_status(m);
+	} else {
+		set_status("Couldn't save session.");
+	}
+	draw_tb_btn(TB_SAVE_SITE);
+	draw_status_bar();
+	if (prefs.bm_open && (prefs.sb_mode == SB_SESSIONS || prefs.sb_mode == SB_SAVED))
+		draw_sidebar();
+}
+
+static void sws_close(void)
+{
+	if (sws_win >= 0) {
+		nug_modal(sws_win, 0, 0);
+		nug_close(sws_win);
+		sws_win = -1;
+	}
+	sws_held = -1;
+	sws_target = -1;
+}
+
+static void sws_draw(void)
+{
+	char sub[80];
+	const char *hdr = (sws_target == SWS_NEW_SESSION)
+		? "Save current session first?"
+		: "Save current session before switching?";
+	const char *tname = (sws_target >= 0 && sws_target < gsess.n) ? gsess.item[sws_target].name : "";
+
+	if (sws_win < 0)
+		return;
+	nug_fill(sws_win, 0, 0, SWS_W, SWS_H, NUG_WHITE);
+	nug_text(sws_win, 14, 14, NUG_SYSTEM, NUG_TEXT_BLACK, hdr, (int)strlen(hdr));
+	nug_text(sws_win, 15, 14, NUG_SYSTEM, NUG_TEXT_BLACK, hdr, (int)strlen(hdr));
+	if (sws_target == SWS_NEW_SESSION)
+		snprintf(sub, sizeof(sub), "Starting a new session closes your %d %s.",
+			 ntabs, ntabs == 1 ? "tab" : "tabs");
+	else
+		snprintf(sub, sizeof(sub), "Opening \"%s\" closes your %d %s.",
+			 tname, ntabs, ntabs == 1 ? "tab" : "tabs");
+	nug_text(sws_win, 14, 38, NUG_SYSTEM, NUG_TEXT_BLACK, sub, (int)strlen(sub));
+	nug_btn(sws_win, SWS_CANCEL_X, SWS_BTN_Y, SWS_BTN_W, SWS_BTN_H, "Cancel", 0, sws_held == 0, 1);
+	nug_btn(sws_win, SWS_DONT_X, SWS_BTN_Y, SWS_BTN_W, SWS_BTN_H, "Don't Save", 0, sws_held == 1, 1);
+	nug_btn(sws_win, SWS_SAVE_X, SWS_BTN_Y, SWS_BTN_W, SWS_BTN_H, "Save...", 1, sws_held == 2, 1);
+	nug_show();
+}
+
+static void sws_open(int target_idx)
+{
+	if (target_idx != SWS_NEW_SESSION && (target_idx < 0 || target_idx >= gsess.n))
+		return;
+	if (target_idx == SWS_NEW_SESSION && ntabs <= 1 &&
+	    (!cur_url[0] || strcmp(cur_url, "about:home") == 0)) {
+		session_start_new();
+		return;
+	}
+	if (!prefs.prompt_save_sess) {
+		session_load_named(target_idx);
+		return;
+	}
+	sws_close();
+	sws_target = target_idx;
+	sws_held = -1;
+	sws_win = nug_window(SWS_W, SWS_H, NUG_REDRAWS,
+			     target_idx == SWS_NEW_SESSION ? "New Session" : "Switch Session");
+	if (sws_win < 0) {
+		session_load_named(target_idx);
+		return;
+	}
+	nug_modal(sws_win, 1, 0);
+	sws_draw();
+}
+
+static int sws_event(struct nug_event *e)
+{
+	if (sws_win < 0 || e->win != sws_win)
+		return 0;
+	switch (e->type) {
+	case NUG_EXPOSE:
+		sws_draw();
+		return 1;
+	case NUG_CLOSED:
+		sws_close();
+		return 1;
+	case NUG_KEY:
+		if (e->n == 1 && e->key[0] == 27) {
+			sws_close();
+			return 1;
+		}
+		if (e->n == 1 && (e->key[0] == '\r' || e->key[0] == '\n')) {
+			int t = sws_target;
+
+			sws_close();
+			svs_open(t);
+			return 1;
+		}
+		return 1;
+	case NUG_DOWN:
+		if (e->y >= SWS_BTN_Y && e->y < SWS_BTN_Y + SWS_BTN_H) {
+			if (e->x >= SWS_CANCEL_X && e->x < SWS_CANCEL_X + SWS_BTN_W)
+				sws_held = 0;
+			else if (e->x >= SWS_DONT_X && e->x < SWS_DONT_X + SWS_BTN_W)
+				sws_held = 1;
+			else if (e->x >= SWS_SAVE_X && e->x < SWS_SAVE_X + SWS_BTN_W)
+				sws_held = 2;
+			else
+				sws_held = -1;
+			if (sws_held >= 0)
+				sws_draw();
+		}
+		return 1;
+	case NUG_UP: {
+		int h = sws_held, t = sws_target;
+
+		sws_held = -1;
+		if (h == 0) {
+			sws_close();
+		} else if (h == 1) {
+			sws_close();
+			session_load_named(t);
+		} else if (h == 2) {
+			sws_close();
+			svs_open(t);
+		}
+		return 1;
+	}
+	case NUG_MENU:
+		return 0;
+	default:
+		return 1;
+	}
+}
+
+static void svs_close(void)
+{
+	if (svs_win >= 0) {
+		nug_modal(svs_win, 0, 0);
+		nug_close(svs_win);
+		svs_win = -1;
+	}
+	svs_held = -1;
+	svs_after_target = -1;
+}
+
+static void svs_draw(void)
+{
+	int r, sfh = nug_font_h(NUG_SYSTEM);
+	const char *hdr = "Overwrite an existing session or type a new name:";
+
+	if (svs_win < 0)
+		return;
+	nug_fill(svs_win, 0, 0, SVS_W, SVS_H, NUG_WHITE);
+	nug_text(svs_win, 12, 10, NUG_SYSTEM, NUG_TEXT_BLACK, hdr, (int)strlen(hdr));
+
+	/* Existing sessions list */
+	nug_frame(svs_win, SVS_LIST_X, SVS_LIST_Y, SVS_LIST_X + SVS_LIST_W, SVS_LIST_Y + SVS_LIST_H);
+	if (gsess.n == 0) {
+		const char *em = "(No saved sessions yet)";
+
+		nug_text(svs_win, SVS_LIST_X + 6, SVS_LIST_Y + 6, NUG_SYSTEM,
+			 NUG_TEXT_BLACK, em, (int)strlen(em));
+	} else {
+		for (r = 0; r < SVS_LIST_VIS && svs_top + r < gsess.n; r++) {
+			int idx = svs_top + r;
+			int ly = SVS_LIST_Y + 2 + r * SVS_LIST_ROW;
+			char line[80];
+			int ln;
+
+			snprintf(line, sizeof(line), "%s (%d tabs)%s",
+				 gsess.item[idx].name, gsess.item[idx].ntabs,
+				 gsess.item[idx].save_all ? " [Saved]" : "");
+			ln = nug_text_fit(NUG_SYSTEM, line, (int)strlen(line), SVS_LIST_W - 10);
+			if (idx == svs_sel) {
+				nug_fill(svs_win, SVS_LIST_X + 2, ly, SVS_LIST_X + SVS_LIST_W - 2,
+					 ly + SVS_LIST_ROW, NUG_BLACK);
+				nug_text(svs_win, SVS_LIST_X + 5, ly + 1, NUG_SYSTEM,
+					 NUG_TEXT_WHITE, line, ln);
+			} else {
+				nug_text(svs_win, SVS_LIST_X + 5, ly + 1, NUG_SYSTEM,
+					 NUG_TEXT_BLACK, line, ln);
+			}
+		}
+	}
+
+	/* Session name text box */
+	nug_text(svs_win, 12, SVS_NAME_Y - 14, NUG_SYSTEM, NUG_TEXT_BLACK, "Session name:", 13);
+	nug_tbox_draw(svs_win, &svs_nf, 12, SVS_NAME_Y, SVS_W - 24, 18, 1, 0);
+
+	/* Save all pages offline checkbox */
+	nug_checkbox(svs_win, 12, SVS_CHK_Y, svs_save_all);
+	nug_text(svs_win, 30, SVS_CHK_Y + (12 - sfh) / 2 + 1, NUG_SYSTEM, NUG_TEXT_BLACK,
+		 "Save all pages in this session offline", 38);
+
+	nug_btn(svs_win, SVS_CANCEL_X, SVS_BTN_Y, SVS_BTN_W, SVS_BTN_H, "Cancel", 0, svs_held == 0, 1);
+	nug_btn(svs_win, SVS_SAVE_X, SVS_BTN_Y, SVS_BTN_W, SVS_BTN_H, "Save", 1, svs_held == 1, 1);
+	nug_show();
+}
+
+static void svs_commit(void)
+{
+	int next_target = svs_after_target;
+	char target_name[48];
+
+	if (!svs_name[0]) {
+		nug_beep();
+		return;
+	}
+	target_name[0] = 0;
+	if (next_target >= 0 && next_target < gsess.n)
+		snprintf(target_name, sizeof(target_name), "%s", gsess.item[next_target].name);
+	save_current_as_session(svs_name, svs_save_all);
+	svs_close();
+	if (next_target == SWS_NEW_SESSION) {
+		session_start_new();
+	} else if (target_name[0]) {
+		int idx = sessions_find_name(&gsess, target_name);
+
+		if (idx >= 0)
+			session_load_named(idx);
+	}
+}
+
+static void svs_open(int after_target)
+{
+	svs_close();
+	svs_after_target = after_target;
+	svs_top = 0;
+	svs_sel = -1;
+	svs_save_all = prefs.session_save_all;
+	snprintf(svs_name, sizeof(svs_name), "Session %d", gsess.n + 1);
+	nf_init(&svs_nf, svs_name, sizeof(svs_name));
+	nf_all(&svs_nf);
+	svs_win = nug_window(SVS_W, SVS_H, NUG_REDRAWS, "Save Session");
+	if (svs_win < 0) {
+		set_status("Couldn't open Save Session dialog.");
+		draw_status_bar();
+		return;
+	}
+	nug_modal(svs_win, 1, 0);
+	svs_draw();
+}
+
+static int svs_event(struct nug_event *e)
+{
+	if (svs_win < 0 || e->win != svs_win)
+		return 0;
+	switch (e->type) {
+	case NUG_EXPOSE:
+		svs_draw();
+		return 1;
+	case NUG_CLOSED:
+		svs_close();
+		return 1;
+	case NUG_KEY:
+		if (e->n == 1 && e->key[0] == 27) {
+			svs_close();
+			return 1;
+		}
+		if (e->n == 1 && (e->key[0] == '\r' || e->key[0] == '\n')) {
+			svs_commit();
+			return 1;
+		}
+		if (e->n == 3 && e->key[0] == 27 && e->key[1] == '[') {
+			if (e->key[2] == 'A' && svs_top > 0) {
+				svs_top--;
+				svs_draw();
+				return 1;
+			}
+			if (e->key[2] == 'B' && svs_top + SVS_LIST_VIS < gsess.n) {
+				svs_top++;
+				svs_draw();
+				return 1;
+			}
+		}
+		{
+			int used = 0, ch = nf_key(&svs_nf, e->key, e->n, &used);
+
+			if (ch)
+				svs_draw();
+		}
+		return 1;
+	case NUG_DOWN:
+		if (e->y >= SVS_LIST_Y && e->y < SVS_LIST_Y + SVS_LIST_H &&
+		    e->x >= SVS_LIST_X && e->x < SVS_LIST_X + SVS_LIST_W) {
+			int idx = svs_top + (e->y - SVS_LIST_Y - 2) / SVS_LIST_ROW;
+
+			if (idx >= 0 && idx < gsess.n) {
+				svs_sel = idx;
+				nf_set(&svs_nf, gsess.item[idx].name);
+				svs_save_all = gsess.item[idx].save_all;
+				svs_draw();
+			}
+			return 1;
+		}
+		if (e->y >= SVS_NAME_Y && e->y < SVS_NAME_Y + 18 && e->x >= 12 && e->x < SVS_W - 12) {
+			nf_down(&svs_nf, nug_tbox_index(&svs_nf, e->x - 16, 0), e->clicks);
+			svs_draw();
+			return 1;
+		}
+		if (e->y >= SVS_CHK_Y - 2 && e->y < SVS_CHK_Y + 16 && e->x >= 10 && e->x < SVS_W - 12) {
+			svs_save_all = !svs_save_all;
+			svs_draw();
+			return 1;
+		}
+		if (e->y >= SVS_BTN_Y && e->y < SVS_BTN_Y + SVS_BTN_H) {
+			if (e->x >= SVS_CANCEL_X && e->x < SVS_CANCEL_X + SVS_BTN_W)
+				svs_held = 0;
+			else if (e->x >= SVS_SAVE_X && e->x < SVS_SAVE_X + SVS_BTN_W)
+				svs_held = 1;
+			else
+				svs_held = -1;
+			if (svs_held >= 0)
+				svs_draw();
+		}
+		return 1;
+	case NUG_UP:
+		if (svs_held == 0) {
+			svs_held = -1;
+			svs_close();
+		} else if (svs_held == 1) {
+			svs_held = -1;
+			svs_commit();
+		}
+		return 1;
+	case NUG_MENU:
+		return 0;
+	default:
+		return 1;
+	}
+}
+
 /* ---- Main ---- */
 
 int main(void)
@@ -2459,8 +3202,12 @@ int main(void)
 	chrome_top = FH + 8;
 	chrome_bot = FH + 2;
 	nf_init(&addr_nf, addr_buf, sizeof(addr_buf));
+	nf_init(&sb_search_nf, sb_search_buf, sizeof(sb_search_buf));
 	prefs_load(&prefs);
 	bm_load(&bms);
+	cache_load_index(&gcache);
+	sessions_load_all(&gsess);
+	sb_refresh_filter();
 
 	nug_sb_init(&bm_sb, prefs.bm_w, BM_SIDEBAR_W_MIN, BM_SIDEBAR_W_MAX,
 		    nug_font_h(NUG_SYSTEM) + 4);
@@ -2483,6 +3230,8 @@ int main(void)
 	nug_item(NUG_FILE, "New Tab", M_NEWTAB, 'T');
 	nug_item(NUG_FILE, "Close Tab", M_CLOSETAB, 'K');
 	nug_item(NUG_FILE, "-", 0, 0);
+	nug_item(NUG_FILE, "Save Site Offline", M_SAVE_SITE, 'E');
+	nug_item(NUG_FILE, "Save Session...", M_SAVE_SESS, 0);
 	nug_item(NUG_FILE, "Save Page As...", M_SAVEPAGE, 'S');
 	nug_item(NUG_FILE, "Stop", M_STOP, 0);
 	nug_item(NUG_FILE, "-", 0, 0);
@@ -2551,6 +3300,10 @@ int main(void)
 			break;
 		}
 
+		if (svs_event(&e))
+			continue;
+		if (sws_event(&e))
+			continue;
 		if (rw_event(&e))
 			continue;
 		if (dl_event(&e))
@@ -2626,7 +3379,7 @@ int main(void)
 				startup_done = 1;
 				skip_first_expose = 1;
 				if (prefs.restore_tabs && surf_session_load(&sess)) {
-					if (sess.ntabs > 1) {
+					if (sess.ntabs > 1 && prefs.prompt_restore_tabs) {
 						draw_all();
 						rw_open(&sess);
 					} else {
@@ -2744,28 +3497,103 @@ int main(void)
 				break;
 			}
 
-			/* Unfocus URL bar when clicking below toolbar */
+			/* Unfocus URL bar & sidebar search when clicking elsewhere */
 			if (focus_addr) {
 				focus_addr = 0;
 				draw_url_bar(0);
 			}
+			if (focus_sb_search) {
+				focus_sb_search = 0;
+				draw_sb_search();
+			}
 
-			/* Shared SDK Bookmarks sidebar (list, inner scrollbar, bottom '<->' grip) */
+			/* Multi-mode left sidebar (Bookmarks | Sessions | Saved Sites) */
 			if (prefs.bm_open) {
-				int item = -1;
-				int sr = nug_sb_down(&bm_sb, win, W, body_top(), H - chrome_bot,
-						     H - chrome_bot, H, e.x, e.y, &item);
+				struct nug_sb_rects sr_rect;
 
-				if (sr == NUG_SB_SCROLL) {
-					draw_sidebar();
+				get_layout(&sr_rect);
+				/* 3-mode icon header strip */
+				if (e.x >= sr_rect.sb_x0 && e.x < sr_rect.sb_x1 &&
+				    e.y >= body_top() && e.y < body_top() + SB_TABS_H) {
+					int bw = (sr_rect.sb_x1 - sr_rect.sb_x0 - 8) / 3;
+					int mode;
+
+					if (bw < 18)
+						bw = 18;
+					mode = (e.x - (sr_rect.sb_x0 + 3)) / (bw + 1);
+					if (mode >= 0 && mode <= 2 && mode != prefs.sb_mode) {
+						prefs.sb_mode = mode;
+						bm_sb.top = 0;
+						focus_sb_search = 0;
+						draw_sidebar();
+						nug_show();
+						prefs_save(&prefs);
+					}
 					break;
 				}
-				if (sr == NUG_SB_SELECT && item >= 0 && item < bms.n) {
-					navigate(bms.item[item].url, 1);
+				/* Label strip under mode icons */
+				if (e.x >= sr_rect.sb_x0 && e.x < sr_rect.sb_x1 &&
+				    e.y >= body_top() + SB_TABS_H && e.y < body_top() + SB_HDR_H)
+					break;
+				/* Sessions action bar: Save Current | New | Open */
+				if (prefs.sb_mode == SB_SESSIONS &&
+				    e.x >= sr_rect.sb_x0 && e.x < sr_rect.sb_x1 &&
+				    e.y >= body_top() + SB_HDR_H && e.y < sb_list_y0()) {
+					int y0 = body_top() + SB_HDR_H;
+					int sw = (sr_rect.sb_x1 - sr_rect.sb_x0) - 8;
+					int hw = (sw - 4) / 2;
+
+					if (e.y >= y0 + 3 && e.y < y0 + 23 &&
+					    e.x >= sr_rect.sb_x0 + 4 && e.x < sr_rect.sb_x0 + 4 + sw) {
+						svs_open(-1);
+					} else if (e.y >= y0 + 25 && e.y < y0 + 45) {
+						if (e.x >= sr_rect.sb_x0 + 4 && e.x < sr_rect.sb_x0 + 4 + hw)
+							sws_open(SWS_NEW_SESSION);
+						else if (e.x >= sr_rect.sb_x0 + 4 + hw + 4 &&
+							 e.x < sr_rect.sb_x0 + 4 + sw &&
+							 sb_sess_sel >= 0 && sb_sess_sel < gsess.n)
+							sws_open(sb_sess_sel);
+					}
 					break;
 				}
-				if (sr != NUG_SB_NONE)
+				/* Saved Sites search box */
+				if (prefs.sb_mode == SB_SAVED &&
+				    e.x >= sr_rect.sb_x0 && e.x < sr_rect.sb_x1 &&
+				    e.y >= body_top() + SB_HDR_H && e.y < sb_list_y0()) {
+					focus_ctrl = -1;
+					focus_sb_search = 1;
+					nf_down(&sb_search_nf,
+						nug_tbox_index(&sb_search_nf, e.x - (sr_rect.sb_x0 + 23), 0),
+						e.clicks);
+					draw_sb_search();
 					break;
+				}
+				{
+					int item = -1;
+					int sr = nug_sb_down(&bm_sb, win, W, sb_list_y0(), H - chrome_bot,
+							     H - chrome_bot, H, e.x, e.y, &item);
+
+					if (sr == NUG_SB_SCROLL) {
+						draw_sidebar();
+						break;
+					}
+					if (sr == NUG_SB_SELECT && item >= 0) {
+						if (prefs.sb_mode == SB_BOOKMARKS && item < bms.n) {
+							navigate(bms.item[item].url, 1);
+						} else if (prefs.sb_mode == SB_SESSIONS && item < gsess.n) {
+							sb_sess_sel = item;
+							draw_sidebar();
+							nug_show();
+							if (e.clicks >= 2)
+								sws_open(item);
+						} else if (prefs.sb_mode == SB_SAVED && item < sb_nfiltered) {
+							navigate_ex(gcache.item[sb_filtered[item]].url, 1, 1);
+						}
+						break;
+					}
+					if (sr != NUG_SB_NONE)
+						break;
+				}
 			}
 
 			if (e.y >= H - chrome_bot)
@@ -2882,7 +3710,8 @@ int main(void)
 
 		case NUG_DRAG:
 			if (prefs.bm_open) {
-				int sr = nug_sb_drag(&bm_sb, win, W, body_top(),
+				int sr = nug_sb_drag(&bm_sb, win, W,
+						     bm_sb.resize_drag ? body_top() : sb_list_y0(),
 						     bm_sb.resize_drag ? H : (H - chrome_bot),
 						     e.x, e.y);
 
@@ -2960,6 +3789,8 @@ int main(void)
 						draw_chrome();
 					} else if (b == TB_HOME)
 						go_home();
+					else if (b == TB_SAVE_SITE)
+						toggle_save_site();
 				}
 				break;
 			}
@@ -2997,15 +3828,37 @@ int main(void)
 				nug_context_show();
 				break;
 			}
-			/* Right-click in Bookmarks sidebar */
+			/* Right-click in left sidebar (Bookmarks | Sessions | Saved Sites) */
 			if (prefs.bm_open) {
-				int bi = nug_sb_hit_item(&bm_sb, W, body_top(), H - chrome_bot, e.x, e.y);
+				int si = nug_sb_hit_item(&bm_sb, W, sb_list_y0(), H - chrome_bot, e.x, e.y);
 
-				if (bi >= 0 && bi < bms.n) {
-					ctx_bm_idx = bi;
+				if (prefs.sb_mode == SB_BOOKMARKS && si >= 0 && si < bms.n) {
+					ctx_bm_idx = si;
 					nug_context_clear();
 					nug_context_item("Open Bookmark", M_CTX_BM_OPEN);
 					nug_context_item("Remove Bookmark", M_CTX_BM_DEL);
+					nug_context_show();
+					break;
+				}
+				if (prefs.sb_mode == SB_SESSIONS && si >= 0 && si < gsess.n) {
+					ctx_sess_idx = si;
+					sb_sess_sel = si;
+					nug_context_clear();
+					nug_context_item("Open Session...", M_CTX_SESS_LOAD);
+					nug_context_item("Overwrite with Current", M_CTX_SESS_OVERWRITE);
+					nug_context_item("-", 0);
+					nug_context_item("Delete Session", M_CTX_SESS_DEL);
+					nug_context_show();
+					break;
+				}
+				if (prefs.sb_mode == SB_SAVED && si >= 0 && si < sb_nfiltered) {
+					ctx_saved_idx = sb_filtered[si];
+					nug_context_clear();
+					nug_context_item("Open Saved Site", M_CTX_SAVED_OPEN);
+					nug_context_item("Open in New Tab", M_CTX_SAVED_NEWTAB);
+					nug_context_item("Refresh from Web", M_CTX_SAVED_REFRESH);
+					nug_context_item("-", 0);
+					nug_context_item("Remove Saved Site", M_CTX_SAVED_DEL);
 					nug_context_show();
 					break;
 				}
@@ -3050,6 +3903,18 @@ int main(void)
 				stop_flag = 1;
 				set_status("Stopped.");
 				draw_chrome();
+				break;
+			}
+			if (focus_sb_search && prefs.bm_open && prefs.sb_mode == SB_SAVED) {
+				int used = 0, ch = nf_key(&sb_search_nf, e.key, e.n, &used);
+
+				if (!used && e.n == 1 && (e.key[0] == '\r' || e.key[0] == '\n')) {
+					if (sb_nfiltered > 0)
+						navigate_ex(gcache.item[sb_filtered[0]].url, 1, 1);
+				} else if (ch) {
+					bm_sb.top = 0;
+					draw_sidebar();
+				}
 				break;
 			}
 			if (focus_addr) {
@@ -3214,6 +4079,12 @@ int main(void)
 			case M_CLOSETAB:
 				tab_close(cur_tab);
 				break;
+			case M_SAVE_SITE:
+				toggle_save_site();
+				break;
+			case M_SAVE_SESS:
+				svs_open(-1);
+				break;
 			case M_HOME:
 				go_home();
 				break;
@@ -3285,10 +4156,65 @@ int main(void)
 			case M_CTX_BM_DEL:
 				if (ctx_bm_idx >= 0 && ctx_bm_idx < bms.n) {
 					bm_del(&bms, ctx_bm_idx);
-					if (prefs.bm_open)
+					if (prefs.bm_open && prefs.sb_mode == SB_BOOKMARKS)
 						draw_sidebar();
 				}
 				ctx_bm_idx = -1;
+				break;
+			case M_CTX_SESS_LOAD:
+				if (ctx_sess_idx >= 0 && ctx_sess_idx < gsess.n)
+					sws_open(ctx_sess_idx);
+				ctx_sess_idx = -1;
+				break;
+			case M_CTX_SESS_OVERWRITE:
+				if (ctx_sess_idx >= 0 && ctx_sess_idx < gsess.n)
+					save_current_as_session(gsess.item[ctx_sess_idx].name,
+								gsess.item[ctx_sess_idx].save_all);
+				ctx_sess_idx = -1;
+				break;
+			case M_CTX_SESS_DEL:
+				if (ctx_sess_idx >= 0 && ctx_sess_idx < gsess.n) {
+					sessions_del(&gsess, ctx_sess_idx);
+					if (prefs.bm_open && prefs.sb_mode == SB_SESSIONS)
+						draw_sidebar();
+				}
+				ctx_sess_idx = -1;
+				break;
+			case M_CTX_SAVED_OPEN:
+				if (ctx_saved_idx >= 0 && ctx_saved_idx < gcache.n)
+					navigate_ex(gcache.item[ctx_saved_idx].url, 1, 1);
+				ctx_saved_idx = -1;
+				break;
+			case M_CTX_SAVED_NEWTAB:
+				if (ctx_saved_idx >= 0 && ctx_saved_idx < gcache.n)
+					tab_new(gcache.item[ctx_saved_idx].url, !prefs.open_tabs_bg);
+				ctx_saved_idx = -1;
+				break;
+			case M_CTX_SAVED_REFRESH:
+				if (ctx_saved_idx >= 0 && ctx_saved_idx < gcache.n) {
+					char u[ADDR_MAX];
+
+					snprintf(u, sizeof(u), "%s", gcache.item[ctx_saved_idx].url);
+					navigate(u, 1);
+					if (raw_doc && raw_doc_len > 0 && strcmp(cur_url, u) == 0) {
+						cache_put(&gcache, cur_url, cur_url, page.title,
+							  raw_doc_mime, "Saved",
+							  (const unsigned char *)raw_doc, raw_doc_len);
+						draw_tb_btn(TB_SAVE_SITE);
+						if (prefs.bm_open && prefs.sb_mode == SB_SAVED)
+							draw_sidebar();
+					}
+				}
+				ctx_saved_idx = -1;
+				break;
+			case M_CTX_SAVED_DEL:
+				if (ctx_saved_idx >= 0 && ctx_saved_idx < gcache.n) {
+					cache_del(&gcache, ctx_saved_idx);
+					draw_tb_btn(TB_SAVE_SITE);
+					if (prefs.bm_open && prefs.sb_mode == SB_SAVED)
+						draw_sidebar();
+				}
+				ctx_saved_idx = -1;
 				break;
 			}
 			break;
@@ -3299,9 +4225,19 @@ int main(void)
 	}
 	}
 quit_app:
-	if (ntabs > 0)
+	if (ntabs > 0) {
+		if (prefs.save_tabs_on_quit) {
+			int i;
+
+			for (i = 0; i < ntabs; i++)
+				cache_stage_commit(&gcache, i, "Last Session");
+		}
 		session_save_now();
+	}
+	cache_stage_clear_all();
 	prefs_save(&prefs);
+	svs_close();
+	sws_close();
 	rw_close();
 	dl_close();
 	settings_close();

@@ -3,8 +3,8 @@ DOCKER_IMG ?= macplus-build
 
 APP_NAME   := NugSurf
 APP_CAT    := Applications
-APP_SRCS   := src/nugsurf.c src/http.c src/html.c src/bookmarks.c src/prefs.c src/img.c src/picojpeg.c src/surf_asm.S
-APP_HDRS   := src/http.h src/html.h src/bookmarks.h src/prefs.h src/img.h src/picojpeg.h src/home_bundle.h \
+APP_SRCS   := src/nugsurf.c src/http.c src/html.c src/bookmarks.c src/prefs.c src/cache.c src/sessions.c src/img.c src/picojpeg.c src/surf_asm.S
+APP_HDRS   := src/http.h src/html.h src/bookmarks.h src/prefs.h src/cache.h src/sessions.h src/img.h src/picojpeg.h src/home_bundle.h \
               $(MAC68K_DIR)/src/sdk/include/nugapp.h $(MAC68K_DIR)/src/sdk/include/nugproto.h \
               $(MAC68K_DIR)/src/sdk/include/nugsidebar.h $(MAC68K_DIR)/src/sdk/include/nugicon.h \
               $(MAC68K_DIR)/src/sdk/include/nugsettings.h $(MAC68K_DIR)/src/sdk/include/nugtabs.h \
