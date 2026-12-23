@@ -26,10 +26,11 @@
 #include "nug_ui_icons.h"
 
 #define ADDR_MAX	512
-#define HIST_MAX	32
+#define HIST_MAX	12
 #define MINW		280
 #define MINH		180
 #define SBW		16
+#define TAB_H		NUG_TAB_H_DEF
 #define PAGE_KEEP	2
 #define HOME_DIR	"/root/.config/nugsurf/home"
 #define INLINE_RAM_CAP	(256 * 1024)
@@ -52,10 +53,11 @@ enum {
 };
 
 enum {
-	M_STOP = 1, M_HOME, M_SAVEPAGE, M_BACK, M_FORWARD, M_RELOAD, M_OPENLOC,
+	M_STOP = 1, M_HOME, M_SAVEPAGE, M_NEWTAB, M_CLOSETAB, M_BACK, M_FORWARD, M_RELOAD, M_OPENLOC,
 	M_BOOKMARK, M_BOOKMARKS, M_SAVEPIC, M_SETTINGS,
 	/* Context menu ids */
 	M_CTX_OPEN = 100,
+	M_CTX_OPEN_TAB,
 	M_CTX_SAVELINK,
 	M_CTX_OPENIMG,
 	M_CTX_SAVEIMG,
@@ -63,18 +65,6 @@ enum {
 	M_CTX_BM_DEL,
 	M_CTX_OPT_BASE = 200,		/* + option index for <select> popup */
 };
-
-/* Settings dialog geometry */
-#define SW_W		244
-#define SW_H		206
-#define SW_OK_X		(SW_W - 88)
-#define SW_CANCEL_X	(SW_W - 176)
-#define SW_BTN_Y	(SW_H - 28)
-#define SW_BTN_W	76
-#define SW_BTN_H	18
-#define SW_ROW0		34
-#define SW_CHK_HTTPS_Y	118
-#define SW_CHK_IMGS_Y	140
 
 /* Save As / Download dialog geometry */
 #define DW_W		290
@@ -139,6 +129,19 @@ static int top_line;
 static int sb_drag, sb_grab;
 static char status[128];
 
+/* Multi-tab state (shared SDK nugtabs) */
+struct surf_tab {
+	char url[ADDR_MAX];
+	char title[64];
+	int top_line;
+	char hist[HIST_MAX][ADDR_MAX];
+	int hist_n, hist_i;
+};
+static struct surf_tab tabs[SURF_TAB_MAX];
+static int ntabs, cur_tab;
+static int pending_top_line = -1;
+static struct nug_tabbar tabbar;
+
 /* Bookmarks & shared SDK sidebar */
 static struct bookmarks bms;
 static struct nug_sidebar bm_sb;
@@ -151,12 +154,23 @@ static char ctx_url[ADDR_MAX];
 static int ctx_bm_idx = -1;
 static int ctx_select_ctrl = -1;
 
-/* Settings dialog state */
+/* Settings window state (shared SDK nugsettings) */
 static int swin = -1;
-static int sw_pick;
-static int sw_https;
-static int sw_imgs;
-static int sw_held = -1;
+static struct nug_settings st_ui;
+static struct nugsurf_prefs st_draft;
+static char st_msg[64];
+
+/* Session restore prompt modal state (when saved session has > 1 tab) */
+#define RW_W		264
+#define RW_H		104
+#define RW_BTN_W	88
+#define RW_BTN_H	20
+#define RW_BTN_Y	(RW_H - 30)
+#define RW_LOAD_X	(RW_W - 14 - RW_BTN_W)
+#define RW_FRESH_X	(RW_LOAD_X - 10 - RW_BTN_W)
+static int rwin = -1;
+static int rwin_held = -1;
+static struct surf_session pending_sess;
 
 /* Save As / Download dialog state */
 struct dl_ent {
@@ -177,12 +191,19 @@ static int dl_held = -1;
 /* Forward declarations */
 static void draw_all(void);
 static void draw_chrome(void);
+static void draw_tabs(void);
 static void draw_page(void);
 static void navigate(const char *raw, int push);
 static void navigate_post(const char *url, const char *post_body, int post_len);
 static void open_picture(const char *url);
 static void download_open(unsigned char *data, int len, const char *filename, const char *mime);
 static void save_url_as(const char *url);
+static void session_save_now(void);
+
+static int body_top(void)
+{
+	return chrome_top + TAB_H;
+}
 
 static void set_status(const char *s)
 {
@@ -217,7 +238,7 @@ static int content_x1(void)
 
 static int content_rows(void)
 {
-	int h = H - chrome_top - chrome_bot;
+	int h = H - body_top() - chrome_bot;
 
 	return h > FH ? h / FH : 1;
 }
@@ -296,7 +317,7 @@ static void status_cb(const char *msg, void *ctx)
 
 static void draw_tb_btn(int idx)
 {
-	int x = tb_btn_x(idx), y = 2, h = chrome_top - 4;
+	int x = tb_btn_x(idx), y = TAB_H + 2, h = chrome_top - 4;
 	int en = tb_btn_enabled(idx);
 	int down = (tb_held == idx && en);
 	const struct nug_icon *ic = NULL;
@@ -338,10 +359,10 @@ static void draw_url_bar(int full)
 	all = full || !addr_drawn || vis != addr_vis;
 	rc.win = win;
 	rc.x = ux0 + 3;
-	rc.y = 3;
+	rc.y = TAB_H + 3;
 	rc.s = shown;
 	if (!full)
-		nug_update_begin(win, ux0 + 3, 3, ux0 + 3 + vis * FW, 3 + FH);
+		nug_update_begin(win, ux0 + 3, TAB_H + 3, ux0 + 3 + vis * FW, TAB_H + 3 + FH);
 	nf_diff(addr_shown, addr_inv, shown, inv, vis, all, nf_run_draw, &rc);
 	if (!full)
 		nug_update_end();
@@ -355,11 +376,11 @@ static void draw_chrome_top(void)
 {
 	int ux0 = url_bar_x0(), ux1 = W - 2, i;
 
-	nug_fill(win, 0, 0, W, chrome_top, NUG_WHITE);
-	nug_fill(win, 0, chrome_top - 1, W, chrome_top, NUG_BLACK);
+	nug_fill(win, 0, TAB_H, W, TAB_H + chrome_top, NUG_WHITE);
+	nug_fill(win, 0, TAB_H + chrome_top - 1, W, TAB_H + chrome_top, NUG_BLACK);
 	for (i = 0; i < TB_COUNT; i++)
 		draw_tb_btn(i);
-	nug_frame(win, ux0, 2, ux1, chrome_top - 2);
+	nug_frame(win, ux0, TAB_H + 2, ux1, TAB_H + chrome_top - 2);
 	draw_url_bar(1);
 }
 
@@ -377,6 +398,153 @@ static const char *bm_label_cb(int idx, void *ctx)
 	return bms.item[idx].title[0] ? bms.item[idx].title : bms.item[idx].url;
 }
 
+static const char *tab_label_cb(int idx, void *ctx)
+{
+	(void)ctx;
+	if (idx < 0 || idx >= ntabs)
+		return "";
+	if (tabs[idx].title[0])
+		return tabs[idx].title;
+	return tabs[idx].url[0] ? tabs[idx].url : "New Tab";
+}
+
+static void draw_tabs(void)
+{
+	if (ntabs <= 0)
+		return;
+	tabbar.y = 0;
+	tabbar.h = TAB_H;
+	tabbar.start_x = 4;
+	tabbar.allow_close = ntabs > 1 ? 1 : 0;
+	tabbar.allow_plus = ntabs < SURF_TAB_MAX ? 1 : 0;
+	nug_tabs_draw(win, &tabbar, W, ntabs, cur_tab, -1, tab_label_cb, NULL);
+}
+
+static void tab_sync_out(void)
+{
+	struct surf_tab *T;
+
+	if (cur_tab < 0 || cur_tab >= ntabs)
+		return;
+	T = &tabs[cur_tab];
+	snprintf(T->url, sizeof(T->url), "%s", cur_url);
+	snprintf(T->title, sizeof(T->title), "%s",
+		 page.title[0] ? page.title : (cur_url[0] ? cur_url : "nugsurf"));
+	T->top_line = top_line;
+	T->hist_n = hist_n > HIST_MAX ? HIST_MAX : hist_n;
+	T->hist_i = hist_i >= HIST_MAX ? HIST_MAX - 1 : hist_i;
+	if (T->hist_n > 0)
+		memcpy(T->hist, hist, (size_t)T->hist_n * sizeof(hist[0]));
+}
+
+static void tab_sync_in(int idx)
+{
+	struct surf_tab *T;
+
+	if (idx < 0 || idx >= ntabs)
+		return;
+	cur_tab = idx;
+	T = &tabs[cur_tab];
+	hist_n = T->hist_n;
+	hist_i = T->hist_i;
+	if (hist_n > 0)
+		memcpy(hist, T->hist, (size_t)hist_n * sizeof(hist[0]));
+	snprintf(cur_url, sizeof(cur_url), "%s", T->url);
+}
+
+static void session_save_now(void)
+{
+	struct surf_session s;
+	int i;
+
+	if (!prefs.restore_tabs)
+		return;
+	tab_sync_out();
+	memset(&s, 0, sizeof(s));
+	s.ntabs = ntabs;
+	s.active = cur_tab;
+	for (i = 0; i < ntabs && i < SURF_TAB_MAX; i++) {
+		snprintf(s.tab[i].url, sizeof(s.tab[0].url), "%s",
+			 tabs[i].url[0] ? tabs[i].url : "about:home");
+		snprintf(s.tab[i].title, sizeof(s.tab[0].title), "%s",
+			 tabs[i].title[0] ? tabs[i].title : "nugsurf");
+		s.tab[i].top_line = tabs[i].top_line;
+	}
+	surf_session_save(&s);
+}
+
+static void tab_switch(int idx)
+{
+	if (idx < 0 || idx >= ntabs || idx == cur_tab)
+		return;
+	tab_sync_out();
+	tab_sync_in(idx);
+	pending_top_line = tabs[cur_tab].top_line;
+	draw_tabs();
+	navigate(tabs[cur_tab].url[0] ? tabs[cur_tab].url : "about:home", 0);
+	session_save_now();
+}
+
+static void tab_new(const char *url, int switch_to)
+{
+	int idx;
+	const char *u = (url && url[0]) ? url : "about:home";
+
+	if (ntabs >= SURF_TAB_MAX) {
+		set_status("Too many tabs (max 8).");
+		draw_status_bar();
+		return;
+	}
+	if (ntabs > 0)
+		tab_sync_out();
+	idx = ntabs++;
+	memset(&tabs[idx], 0, sizeof(tabs[idx]));
+	snprintf(tabs[idx].url, sizeof(tabs[idx].url), "%s", u);
+	snprintf(tabs[idx].title, sizeof(tabs[idx].title), "%s",
+		 strncmp(u, "about:home", 10) == 0 ? "Home" : u);
+	tabs[idx].hist_i = -1;
+	if (switch_to || ntabs == 1) {
+		tab_sync_in(idx);
+		pending_top_line = 0;
+		draw_tabs();
+		navigate(u, 1);
+	} else {
+		draw_tabs();
+	}
+	session_save_now();
+}
+
+static void tab_close(int idx)
+{
+	int next;
+
+	if (idx < 0 || idx >= ntabs)
+		return;
+	if (ntabs <= 1) {
+		navigate("about:home", 1);
+		return;
+	}
+	tab_sync_out();
+	memmove(&tabs[idx], &tabs[idx + 1], (size_t)(ntabs - idx - 1) * sizeof(tabs[0]));
+	ntabs--;
+	if (idx < cur_tab) {
+		cur_tab--;
+		draw_tabs();
+		session_save_now();
+		return;
+	}
+	if (idx == cur_tab) {
+		next = idx < ntabs ? idx : ntabs - 1;
+		tab_sync_in(next);
+		pending_top_line = tabs[cur_tab].top_line;
+		draw_tabs();
+		navigate(tabs[cur_tab].url[0] ? tabs[cur_tab].url : "about:home", 0);
+	} else {
+		draw_tabs();
+	}
+	session_save_now();
+}
+
 static void draw_sidebar(void)
 {
 	int i;
@@ -391,14 +559,14 @@ static void draw_sidebar(void)
 			break;
 		}
 	}
-	nug_sb_draw(win, &bm_sb, W, chrome_top, H - chrome_bot, bm_label_cb, NULL);
+	nug_sb_draw(win, &bm_sb, W, body_top(), H - chrome_bot, bm_label_cb, NULL);
 }
 
 /* ---- Main page scrollbar ---- */
 
 static int bar_thumb_y(void)
 {
-	int y0 = chrome_top, y1 = H - chrome_bot;
+	int y0 = body_top(), y1 = H - chrome_bot;
 	int rows = content_rows(), max_top, track;
 
 	max_top = page.nlines > rows ? page.nlines - rows : 0;
@@ -410,7 +578,7 @@ static int bar_thumb_y(void)
 
 static void draw_scrollbar(void)
 {
-	int y0 = chrome_top, y1 = H - chrome_bot, x0 = W - SBW;
+	int y0 = body_top(), y1 = H - chrome_bot, x0 = W - SBW;
 	int rows = content_rows(), max_top, track, thumb_y, i;
 
 	nug_fill(win, x0, y0, W, y1, NUG_WHITE);
@@ -436,7 +604,7 @@ static void draw_scrollbar(void)
 
 static int bar_hit(int y)
 {
-	int y0 = chrome_top, y1 = H - chrome_bot, ty;
+	int y0 = body_top(), y1 = H - chrome_bot, ty;
 
 	if (y < y0 + SBW)
 		return H_UP;
@@ -458,9 +626,9 @@ static void update_pointers(void)
 
 	/* URL bar I-beam only (buttons keep arrow) */
 	areas[n * 5 + 0] = (short)url_bar_x0();
-	areas[n * 5 + 1] = 2;
+	areas[n * 5 + 1] = (short)(TAB_H + 2);
 	areas[n * 5 + 2] = (short)(W - 2);
-	areas[n * 5 + 3] = (short)(chrome_top - 2);
+	areas[n * 5 + 3] = (short)(TAB_H + chrome_top - 2);
 	areas[n * 5 + 4] = NUG_PTR_IBEAM;
 	n++;
 
@@ -470,7 +638,7 @@ static void update_pointers(void)
 
 		if (C->type == CTRL_HIDDEN || C->line < top_line || C->line >= top_line + rows)
 			continue;
-		ly = chrome_top + (C->line - top_line) * FH;
+		ly = body_top() + (C->line - top_line) * FH;
 		areas[n * 5 + 0] = (short)(cx0 + 4 + C->x0 * FW);
 		areas[n * 5 + 1] = (short)ly;
 		areas[n * 5 + 2] = (short)(cx0 + 4 + C->x1 * FW);
@@ -486,7 +654,7 @@ static void update_pointers(void)
 
 		if (L->line < top_line || L->line >= top_line + rows)
 			continue;
-		ly = chrome_top + (L->line - top_line) * FH;
+		ly = body_top() + (L->line - top_line) * FH;
 		areas[n * 5 + 0] = (short)(cx0 + 4 + L->x0 * FW);
 		areas[n * 5 + 1] = (short)ly;
 		areas[n * 5 + 2] = (short)(cx0 + 4 + L->x1 * FW);
@@ -506,10 +674,10 @@ static void update_pointers(void)
 		if (r1 > rows)
 			r1 = rows;
 		areas[n * 5 + 0] = (short)(cx0 + 4);
-		areas[n * 5 + 1] = (short)(chrome_top + r0 * FH);
+		areas[n * 5 + 1] = (short)(body_top() + r0 * FH);
 		areas[n * 5 + 2] = (short)(cx0 + 4 + (I->state == IMG_LOADED && I->pic.w > 0 ?
 						      I->pic.w : (I->box_w > 0 ? I->box_w : 80)));
-		areas[n * 5 + 3] = (short)(chrome_top + r1 * FH);
+		areas[n * 5 + 3] = (short)(body_top() + r1 * FH);
 		areas[n * 5 + 4] = NUG_PTR_HAND;
 		n++;
 	}
@@ -550,7 +718,7 @@ static void draw_ctrl_field(int ci, int full)
 	cx0 = content_x0();
 	x0 = cx0 + 4 + C->x0 * FW;
 	x1 = cx0 + 4 + C->x1 * FW;
-	y0 = chrome_top + (C->line - top_line) * FH;
+	y0 = body_top() + (C->line - top_line) * FH;
 	vis = (x1 - x0 - 4) / FW;
 	if (vis < 1)
 		vis = 1;
@@ -663,7 +831,7 @@ static void draw_img_box(int idx, int cx0, int cx1, int vp_y0, int vp_y1)
 {
 	struct html_img *I = &page.imgs[idx];
 	int max_w = cx1 - (cx0 + 4);
-	int img_y0 = chrome_top + (I->line - top_line) * FH;
+	int img_y0 = body_top() + (I->line - top_line) * FH;
 	int img_y1, vis_y0, vis_y1, draw_w;
 
 	if (max_w <= 0)
@@ -685,6 +853,23 @@ static void draw_img_box(int idx, int cx0, int cx1, int vp_y0, int vp_y1)
 		nug_bits_stride(win, cx0 + 4, vis_y0, draw_w, vis_h,
 				(const unsigned short *)I->pic.bits + src_y * stride_w,
 				stride_w, NUG_COPY);
+		return;
+	}
+
+	if (!prefs.img_placeholders) {
+		int ty = img_y0;
+
+		if (ty >= vp_y0 && ty + FH <= vp_y1) {
+			char lab[64];
+			int ln, maxn = max_w / FW;
+
+			snprintf(lab, sizeof(lab), "[%s]", I->alt[0] ? I->alt : "image");
+			ln = (int)strlen(lab);
+			if (ln > maxn)
+				ln = maxn;
+			if (ln > 0)
+				nug_text(win, cx0 + 4, ty, NUG_MONO, NUG_CELLS, lab, ln);
+		}
 		return;
 	}
 
@@ -740,7 +925,7 @@ static void draw_page_rows(int r0, int r1)
 	if (r0 >= r1 || cx1 <= cx0)
 		return;
 	ctrl_drawn_idx = -1;
-	nug_fill(win, cx0, chrome_top + r0 * FH, cx1, chrome_top + r1 * FH, NUG_WHITE);
+	nug_fill(win, cx0, body_top() + r0 * FH, cx1, body_top() + r1 * FH, NUG_WHITE);
 	while (lk_cur < page.nlinks && page.links[lk_cur].line < top_line + r0)
 		lk_cur++;
 	for (i = r0; i < r1; i++) {
@@ -750,7 +935,7 @@ static void draw_page_rows(int r0, int r1)
 
 		if (li >= page.nlines)
 			break;
-		y = chrome_top + i * FH;
+		y = body_top() + i * FH;
 		if (page.lstyle && page.lstyle[li] == HTML_LSTYLE_HR) {
 			nug_fill(win, cx0 + 4, y + FH / 2, cx1 - 4, y + FH / 2 + 1, NUG_BLACK);
 			continue;
@@ -763,7 +948,7 @@ static void draw_page_rows(int r0, int r1)
 		l1 = lk_cur;
 		s = page.lines[li];
 		n = (int)strlen(s);
-		if (l0 == l1) {
+		if (l0 == l1 || !prefs.underline_links) {
 			if (n > 0)
 				nug_text(win, cx0 + 4, y, NUG_MONO, NUG_CELLS, s, n);
 		} else {
@@ -794,8 +979,8 @@ static void draw_page_rows(int r0, int r1)
 
 	/* Inline images (decoded bitmaps or framed placeholders) intersecting [r0, r1) */
 	{
-		int vp_y0 = chrome_top + r0 * FH;
-		int vp_y1 = chrome_top + r1 * FH;
+		int vp_y0 = body_top() + r0 * FH;
+		int vp_y1 = body_top() + r1 * FH;
 
 		for (i = 0; i < page.nimgs; i++)
 			draw_img_box(i, cx0, cx1, vp_y0, vp_y1);
@@ -806,7 +991,7 @@ static void draw_page(void)
 {
 	int cx0 = content_x0(), cx1 = content_x1() - SBW;
 	int rows = content_rows();
-	int bot = chrome_top + rows * FH;
+	int bot = body_top() + rows * FH;
 
 	draw_page_rows(0, rows);
 	if (bot < H - chrome_bot && cx1 > cx0)
@@ -818,6 +1003,7 @@ static void draw_page(void)
 static void draw_all(void)
 {
 	draw_chrome();
+	draw_tabs();
 	if (prefs.bm_open)
 		draw_sidebar();
 	draw_page();
@@ -830,8 +1016,8 @@ static void paint_img_in_place(int idx)
 	int rows = content_rows();
 	int cx0 = content_x0(), cx1 = content_x1() - SBW;
 	struct html_img *I = &page.imgs[idx];
-	int vp_y0 = chrome_top, vp_y1 = chrome_top + rows * FH;
-	int img_y0 = chrome_top + (I->line - top_line) * FH;
+	int vp_y0 = body_top(), vp_y1 = body_top() + rows * FH;
+	int img_y0 = body_top() + (I->line - top_line) * FH;
 	int clear_h = I->nlines * FH;
 	int vis_y0, vis_y1;
 
@@ -886,7 +1072,8 @@ static void load_inline_images(int progressive)
 			I->state = IMG_FAILED;
 			continue;
 		}
-		if (img_decode(body, blen, max_w, 260, &I->pic, err, sizeof(err)) < 0) {
+		if (img_decode(body, blen, max_w, prefs.img_max_h > 0 ? prefs.img_max_h : 260,
+			       &I->pic, err, sizeof(err)) < 0) {
 			free(body);
 			I->state = IMG_FAILED;
 			continue;
@@ -1582,13 +1769,22 @@ static void handle_response(unsigned char *body, int blen, const struct http_inf
 					 info && info->filename[0] ? info->filename : final_u);
 		else
 			html_parse(&page, (char *)body, content_cols(), final_u);
-		top_line = 0;
+		if (pending_top_line >= 0) {
+			int rows = content_rows();
+			int max_top = page.nlines > rows ? page.nlines - rows : 0;
+
+			top_line = pending_top_line > max_top ? max_top : pending_top_line;
+			pending_top_line = -1;
+		} else {
+			top_line = 0;
+		}
 		focus_ctrl = -1;
 		snprintf(cur_url, sizeof(cur_url), "%s", final_u);
 		nf_set(&addr_nf, cur_url);
 		nug_title(win, page.title[0] ? page.title : "nugsurf");
 		if (push)
 			hist_push(final_u);
+		tab_sync_out();
 		snprintf(kb, sizeof(kb), "%d KB", (blen + 1023) / 1024);
 		set_status(kb);
 		draw_all();
@@ -1597,6 +1793,7 @@ static void handle_response(unsigned char *body, int blen, const struct http_inf
 			load_inline_images(1);
 			update_pointers();
 		}
+		session_save_now();
 	}
 }
 
@@ -1811,9 +2008,9 @@ static int hit_ctrl(int x, int y)
 	int cx0 = content_x0(), cx1 = content_x1() - SBW;
 	int i, li, cell;
 
-	if (y < chrome_top || y >= H - chrome_bot || x < cx0 || x >= cx1)
+	if (y < body_top() || y >= H - chrome_bot || x < cx0 || x >= cx1)
 		return -1;
-	li = top_line + (y - chrome_top) / FH;
+	li = top_line + (y - body_top()) / FH;
 	cell = (x - (cx0 + 4)) / FW;
 	for (i = 0; i < page.nctrls; i++) {
 		struct html_ctrl *C = &page.ctrls[i];
@@ -1829,9 +2026,9 @@ static int hit_link(int x, int y, char *url_out, int url_max)
 	int cx0 = content_x0(), cx1 = content_x1() - SBW;
 	int i, li, cell;
 
-	if (y < chrome_top || y >= H - chrome_bot || x < cx0 || x >= cx1)
+	if (y < body_top() || y >= H - chrome_bot || x < cx0 || x >= cx1)
 		return 0;
-	li = top_line + (y - chrome_top) / FH;
+	li = top_line + (y - body_top()) / FH;
 	cell = (x - (cx0 + 4)) / FW;
 	for (i = 0; i < page.nlinks; i++) {
 		struct html_link *L = &page.links[i];
@@ -1849,9 +2046,9 @@ static int hit_img(int x, int y)
 	int cx0 = content_x0(), cx1 = content_x1() - SBW;
 	int i, li;
 
-	if (y < chrome_top || y >= H - chrome_bot || x < cx0 || x >= cx1)
+	if (y < body_top() || y >= H - chrome_bot || x < cx0 || x >= cx1)
 		return -1;
-	li = top_line + (y - chrome_top) / FH;
+	li = top_line + (y - body_top()) / FH;
 	for (i = 0; i < page.nimgs; i++) {
 		struct html_img *I = &page.imgs[i];
 		int iw = (I->state == IMG_LOADED && I->pic.w > 0) ?
@@ -1880,7 +2077,7 @@ static void scroll_by(int delta)
 	if (d == 0)
 		return;
 	if (d > -rows && d < rows) {
-		nug_scroll(win, cx0, chrome_top, cx1, chrome_top + rows * FH, 0, -d * FH);
+		nug_scroll(win, cx0, body_top(), cx1, body_top() + rows * FH, 0, -d * FH);
 		if (d > 0)
 			draw_page_rows(rows - d, rows);
 		else
@@ -1934,61 +2131,131 @@ static void redraw_active_nf(int kind)
 		draw_ctrl_field(focus_ctrl, 0);
 }
 
-/* ---- Settings window ---- */
+/* ---- Settings window (shared SDK nugsettings) ---- */
 
-static const int sw_opts[] = { 6, 8, 10, 12 };
+enum {
+	ST_PG_GENERAL = 0,
+	ST_PG_BROWSING,
+	ST_PG_IMAGES,
+	ST_PG_PRIVACY,
+	ST_NPG
+};
 
-static void sw_draw_btn(int which, int on)
-{
-	int x = which ? SW_OK_X : SW_CANCEL_X;
-	const char *lab = which ? "OK" : "Cancel";
-	int tw, y = SW_BTN_Y;
+enum {
+	SH_STARTUP = 1,
+	SH_REMEMBER_WIN,
+	SH_REMEMBER_SB,
+	SH_HTTPS,
+	SH_UNDERLINE,
+	SH_TABS_BG,
+	SH_SCROLL,
+	SH_INLINE_IMGS,
+	SH_IMG_PLACE,
+	SH_IMG_MAXH,
+	SH_RESTORE_TABS,
+	SH_ACT_RESET_HOME,
+	SH_ACT_CLR_HIST,
+	SH_ACT_CLR_SESS,
+	SH_ACT_CLR_BM,
+};
 
-	nug_fill(swin, x - 2, y - 2, x + SW_BTN_W + 2, y + SW_BTN_H + 2, NUG_WHITE);
-	nug_fill(swin, x, y, x + SW_BTN_W, y + SW_BTN_H, on ? NUG_BLACK : NUG_WHITE);
-	nug_frame(swin, x, y, x + SW_BTN_W, y + SW_BTN_H);
-	if (which)
-		nug_frame(swin, x - 2, y - 2, x + SW_BTN_W + 2, y + SW_BTN_H + 2);
-	tw = nug_text_w(NUG_SYSTEM, lab, (int)strlen(lab));
-	nug_text(swin, x + (SW_BTN_W - tw) / 2, y + (SW_BTN_H - nug_font_h(NUG_SYSTEM)) / 2,
-		 NUG_SYSTEM, on ? NUG_TEXT_WHITE : NUG_TEXT_BLACK, lab, (int)strlen(lab));
-}
-
-static void sw_draw_check(int y, int on, const char *label)
-{
-	nug_frame(swin, 14, y, 26, y + 12);
-	if (on) {
-		int k;
-
-		for (k = 2; k < 10; k++) {
-			nug_fill(swin, 14 + k, y + k, 15 + k, y + k + 1, NUG_BLACK);
-			nug_fill(swin, 25 - k, y + k, 26 - k, y + k + 1, NUG_BLACK);
-		}
-	}
-	nug_text(swin, 34, y, NUG_SYSTEM, NUG_TEXT_BLACK, label, (int)strlen(label));
-}
+static const char *const st_page_names[ST_NPG] = {
+	"General", "Browsing", "Images", "Privacy & Data"
+};
 
 static void sw_draw(void)
 {
-	int i, y, sfh = nug_font_h(NUG_SYSTEM);
-	char line[40];
+	int rh, y;
 
 	if (swin < 0)
 		return;
-	nug_fill(swin, 0, 0, SW_W, SW_H, NUG_WHITE);
-	nug_text(swin, 12, 10, NUG_SYSTEM, NUG_TEXT_BLACK, "Scroll speed (lines):", 21);
-	for (i = 0; i < 4; i++) {
-		y = SW_ROW0 + i * (sfh + 4);
-		nug_frame(swin, 14, y + 1, 26, y + 13);
-		if (sw_pick == sw_opts[i])
-			nug_fill(swin, 17, y + 4, 23, y + 10, NUG_BLACK);
-		snprintf(line, sizeof(line), "%d lines", sw_opts[i]);
-		nug_text(swin, 34, y + 1, NUG_SYSTEM, NUG_TEXT_BLACK, line, (int)strlen(line));
+	rh = nug_st_row_h(&st_ui);
+	nug_st_begin(&st_ui);
+
+	if (st_ui.page == ST_PG_GENERAL) {
+		y = 32;
+		nug_st_heading(&st_ui, 0, y, "On startup");
+		y += rh + 2;
+		nug_st_radio(&st_ui, 0, y, st_draft.restore_tabs == 1,
+			     "Restore open tabs", SH_STARTUP, 1);
+		y += rh;
+		nug_st_radio(&st_ui, 0, y, st_draft.restore_tabs == 0,
+			     "Open Home page", SH_STARTUP, 0);
+		y += rh + 10;
+		nug_st_checkbox(&st_ui, 0, y, st_draft.remember_win,
+				"Remember window size & maximize", SH_REMEMBER_WIN, 0);
+		y += rh + 2;
+		nug_st_checkbox(&st_ui, 0, y, st_draft.remember_sb,
+				"Remember Bookmarks sidebar", SH_REMEMBER_SB, 0);
+		y += rh + 12;
+		nug_st_button(&st_ui, 0, y, 128, NUG_ST_ACT_H,
+			      "Reset Home Page", SH_ACT_RESET_HOME, 0);
+		if (st_msg[0])
+			nug_st_text(&st_ui, 0, y + 28, st_msg);
+	} else if (st_ui.page == ST_PG_BROWSING) {
+		static const int sc_opts[4] = { 6, 8, 10, 12 };
+		int i, x;
+
+		y = 32;
+		nug_st_checkbox(&st_ui, 0, y, st_draft.https_frogfind,
+				"Auto-redirect HTTPS to FrogFind", SH_HTTPS, 0);
+		y += rh + 2;
+		nug_st_checkbox(&st_ui, 0, y, st_draft.underline_links,
+				"Underline links on pages", SH_UNDERLINE, 0);
+		y += rh + 2;
+		nug_st_checkbox(&st_ui, 0, y, st_draft.open_tabs_bg,
+				"Open new links in background tab", SH_TABS_BG, 0);
+		y += rh + 12;
+		nug_st_heading(&st_ui, 0, y, "Scroll speed (lines per click)");
+		y += rh + 4;
+		for (x = 0, i = 0; i < 4; i++) {
+			char lab[16];
+
+			snprintf(lab, sizeof(lab), "%d", sc_opts[i]);
+			nug_st_radio(&st_ui, x, y, st_draft.scroll_lines == sc_opts[i],
+				     lab, SH_SCROLL, sc_opts[i]);
+			x += 58;
+		}
+	} else if (st_ui.page == ST_PG_IMAGES) {
+		static const int mh_opts[3] = { 160, 260, 360 };
+		int i, x;
+
+		y = 32;
+		nug_st_checkbox(&st_ui, 0, y, st_draft.inline_imgs,
+				"Auto-load inline images", SH_INLINE_IMGS, 0);
+		y += rh + 2;
+		nug_st_checkbox(&st_ui, 0, y, st_draft.img_placeholders,
+				"Show framed image placeholders", SH_IMG_PLACE, 0);
+		y += rh + 12;
+		nug_st_heading(&st_ui, 0, y, "Maximum inline image height");
+		y += rh + 4;
+		for (x = 0, i = 0; i < 3; i++) {
+			char lab[16];
+
+			snprintf(lab, sizeof(lab), "%d px", mh_opts[i]);
+			nug_st_radio(&st_ui, x, y, st_draft.img_max_h == mh_opts[i],
+				     lab, SH_IMG_MAXH, mh_opts[i]);
+			x += 82;
+		}
+	} else {
+		y = 32;
+		nug_st_checkbox(&st_ui, 0, y, st_draft.restore_tabs,
+				"Save open tabs for next launch", SH_RESTORE_TABS, 0);
+		y += rh + 12;
+		nug_st_heading(&st_ui, 0, y, "Clear browsing data");
+		y += rh + 4;
+		nug_st_button(&st_ui, 0, y, 128, NUG_ST_ACT_H,
+			      "Clear History", SH_ACT_CLR_HIST, 0);
+		nug_st_button(&st_ui, 138, y, 136, NUG_ST_ACT_H,
+			      "Clear Saved Tabs", SH_ACT_CLR_SESS, 0);
+		y += NUG_ST_ACT_H + 10;
+		nug_st_button(&st_ui, 0, y, 128, NUG_ST_ACT_H,
+			      "Clear Bookmarks", SH_ACT_CLR_BM, 0);
+		if (st_msg[0])
+			nug_st_text(&st_ui, 0, y + 28, st_msg);
 	}
-	sw_draw_check(SW_CHK_HTTPS_Y, sw_https, "Auto-redirect HTTPS to FrogFind");
-	sw_draw_check(SW_CHK_IMGS_Y, sw_imgs, "Auto-load inline images");
-	sw_draw_btn(0, sw_held == 0);
-	sw_draw_btn(1, sw_held == 1);
+
+	nug_st_end(&st_ui);
 }
 
 static void settings_close(void)
@@ -1996,45 +2263,52 @@ static void settings_close(void)
 	if (swin >= 0)
 		nug_close(swin);
 	swin = -1;
-	sw_held = -1;
+	st_msg[0] = 0;
 }
 
 static void settings_open(void)
 {
 	if (swin >= 0)
 		return;
-	sw_pick = prefs.scroll_lines;
-	if (sw_pick != 6 && sw_pick != 8 && sw_pick != 10 && sw_pick != 12)
-		sw_pick = SCROLL_LINES_DEF;
-	sw_https = prefs.https_frogfind;
-	sw_imgs = prefs.inline_imgs;
-	sw_held = -1;
-	swin = nug_window(SW_W, SW_H, NUG_REDRAWS, "nugsurf Settings");
+	st_draft = prefs;
+	st_msg[0] = 0;
+	swin = nug_window(NUG_ST_W, NUG_ST_H, NUG_REDRAWS, "nugsurf Settings");
 	if (swin < 0) {
 		set_status("Too many windows: close one first.");
-		draw_chrome();
+		draw_status_bar();
 		return;
 	}
+	nug_st_init(&st_ui, swin, NUG_ST_W, NUG_ST_H, st_page_names, ST_NPG);
 	sw_draw();
 }
 
 static void settings_apply(void)
 {
-	prefs.scroll_lines = sw_pick;
-	prefs.https_frogfind = sw_https;
-	prefs.inline_imgs = sw_imgs;
+	int need_redraw = (prefs.underline_links != st_draft.underline_links ||
+			   prefs.img_placeholders != st_draft.img_placeholders);
+	int load_now = (!prefs.inline_imgs && st_draft.inline_imgs);
+
+	prefs = st_draft;
+	if (!prefs.restore_tabs)
+		surf_session_clear();
 	if (prefs_save(&prefs) < 0)
 		set_status("Settings applied (Home disk not mounted).");
 	else
 		set_status("Settings saved.");
-	draw_chrome();
 	settings_close();
+	if (load_now && page.nimgs > 0) {
+		load_inline_images(1);
+		draw_status_bar();
+	} else if (need_redraw) {
+		draw_page();
+		draw_status_bar();
+	} else {
+		draw_status_bar();
+	}
 }
 
 static int settings_event(struct nug_event *e)
 {
-	int i, sfh, y;
-
 	if (swin < 0 || e->win != swin)
 		return 0;
 	switch (e->type) {
@@ -2044,54 +2318,205 @@ static int settings_event(struct nug_event *e)
 	case NUG_CLOSED:
 		settings_close();
 		return 1;
-	case NUG_KEY:
-		if (e->n == 1 && e->key[0] == 27) {
+	case NUG_KEY: {
+		int kr = nug_st_key(&st_ui, e->key, e->n);
+
+		if (kr == NUG_ST_CANCEL)
+			settings_close();
+		else if (kr == NUG_ST_OK)
+			settings_apply();
+		return 1;
+	}
+	case NUG_DOWN: {
+		int hk = 0, hv = 0;
+		int r = nug_st_click(&st_ui, e->x, e->y, &hk, &hv);
+
+		if (r == NUG_ST_CANCEL) {
 			settings_close();
 			return 1;
 		}
-		if (e->n == 1 && (e->key[0] == '\r' || e->key[0] == '\n')) {
+		if (r == NUG_ST_OK) {
 			settings_apply();
+			return 1;
+		}
+		if (r == NUG_ST_PAGE) {
+			st_msg[0] = 0;
+			sw_draw();
+			return 1;
+		}
+		if (r == NUG_ST_HIT) {
+			switch (hk) {
+			case SH_STARTUP:       st_draft.restore_tabs = hv; break;
+			case SH_RESTORE_TABS:  st_draft.restore_tabs = !st_draft.restore_tabs; break;
+			case SH_REMEMBER_WIN:  st_draft.remember_win = !st_draft.remember_win; break;
+			case SH_REMEMBER_SB:   st_draft.remember_sb = !st_draft.remember_sb; break;
+			case SH_HTTPS:         st_draft.https_frogfind = !st_draft.https_frogfind; break;
+			case SH_UNDERLINE:     st_draft.underline_links = !st_draft.underline_links; break;
+			case SH_TABS_BG:       st_draft.open_tabs_bg = !st_draft.open_tabs_bg; break;
+			case SH_SCROLL:        st_draft.scroll_lines = hv; break;
+			case SH_INLINE_IMGS:   st_draft.inline_imgs = !st_draft.inline_imgs; break;
+			case SH_IMG_PLACE:     st_draft.img_placeholders = !st_draft.img_placeholders; break;
+			case SH_IMG_MAXH:      st_draft.img_max_h = hv; break;
+			case SH_ACT_RESET_HOME:
+				if (prefs_home_ok()) {
+					home_bundle_extract(HOME_DIR);
+					snprintf(st_msg, sizeof(st_msg), "Home page restored.");
+				} else {
+					snprintf(st_msg, sizeof(st_msg), "Home disk not mounted.");
+				}
+				break;
+			case SH_ACT_CLR_HIST: {
+				int ti;
+
+				hist_n = 0;
+				hist_i = -1;
+				for (ti = 0; ti < ntabs; ti++) {
+					tabs[ti].hist_n = 0;
+					tabs[ti].hist_i = -1;
+				}
+				snprintf(st_msg, sizeof(st_msg), "Navigation history cleared.");
+				break;
+			}
+			case SH_ACT_CLR_SESS:
+				surf_session_clear();
+				snprintf(st_msg, sizeof(st_msg), "Saved tab session cleared.");
+				break;
+			case SH_ACT_CLR_BM:
+				bms.n = 0;
+				bm_save(&bms);
+				if (prefs.bm_open)
+					draw_sidebar();
+				snprintf(st_msg, sizeof(st_msg), "Bookmarks cleared.");
+				break;
+			}
+			sw_draw();
+		}
+		return 1;
+	}
+	case NUG_MENU:
+		return 0;
+	default:
+		return 1;
+	}
+}
+
+static void restore_apply_session(const struct surf_session *sess)
+{
+	int i;
+
+	ntabs = 0;
+	for (i = 0; i < sess->ntabs && i < SURF_TAB_MAX; i++) {
+		memset(&tabs[ntabs], 0, sizeof(tabs[ntabs]));
+		snprintf(tabs[ntabs].url, sizeof(tabs[0].url), "%s", sess->tab[i].url);
+		snprintf(tabs[ntabs].title, sizeof(tabs[0].title), "%s", sess->tab[i].title);
+		tabs[ntabs].top_line = sess->tab[i].top_line;
+		tabs[ntabs].hist_i = -1;
+		ntabs++;
+	}
+	tab_sync_in(sess->active < ntabs ? sess->active : 0);
+	pending_top_line = tabs[cur_tab].top_line;
+	navigate(tabs[cur_tab].url[0] ? tabs[cur_tab].url : "about:home", 1);
+}
+
+static void rw_draw_btn(int which, int on)
+{
+	int x = which ? RW_LOAD_X : RW_FRESH_X;
+	const char *lab = which ? "Load Tabs" : "Start Fresh";
+	int tw, y = RW_BTN_Y;
+
+	nug_fill(rwin, x - 2, y - 2, x + RW_BTN_W + 2, y + RW_BTN_H + 2, NUG_WHITE);
+	nug_fill(rwin, x, y, x + RW_BTN_W, y + RW_BTN_H, on ? NUG_BLACK : NUG_WHITE);
+	nug_frame(rwin, x, y, x + RW_BTN_W, y + RW_BTN_H);
+	if (which)
+		nug_frame(rwin, x - 1, y - 1, x + RW_BTN_W + 1, y + RW_BTN_H + 1);
+	tw = nug_text_w(NUG_SYSTEM, lab, (int)strlen(lab));
+	nug_text(rwin, x + (RW_BTN_W - tw) / 2, y + (RW_BTN_H - nug_font_h(NUG_SYSTEM)) / 2,
+		 NUG_SYSTEM, on ? NUG_TEXT_WHITE : NUG_TEXT_BLACK, lab, (int)strlen(lab));
+}
+
+static void rw_draw(void)
+{
+	char sub[64];
+	const char *hdr = "Load previous saved tabs?";
+
+	if (rwin < 0)
+		return;
+	nug_fill(rwin, 0, 0, RW_W, RW_H, NUG_WHITE);
+	nug_text(rwin, 14, 14, NUG_SYSTEM, NUG_TEXT_BLACK, hdr, (int)strlen(hdr));
+	nug_text(rwin, 15, 14, NUG_SYSTEM, NUG_TEXT_BLACK, hdr, (int)strlen(hdr));
+	snprintf(sub, sizeof(sub), "There are %d tabs in the session.", pending_sess.ntabs);
+	nug_text(rwin, 14, 36, NUG_SYSTEM, NUG_TEXT_BLACK, sub, (int)strlen(sub));
+	rw_draw_btn(0, rwin_held == 0);
+	rw_draw_btn(1, rwin_held == 1);
+	nug_show();
+}
+
+static void rw_close(void)
+{
+	if (rwin >= 0) {
+		nug_modal(rwin, 0, 0);
+		nug_close(rwin);
+		rwin = -1;
+	}
+	rwin_held = -1;
+}
+
+static void rw_open(const struct surf_session *sess)
+{
+	pending_sess = *sess;
+	rwin_held = -1;
+	rwin = nug_window(RW_W, RW_H, NUG_REDRAWS, "Restore Session");
+	if (rwin < 0) {
+		restore_apply_session(&pending_sess);
+		return;
+	}
+	nug_modal(rwin, 1, 0);
+	rw_draw();
+}
+
+static int rw_event(struct nug_event *e)
+{
+	if (rwin < 0 || e->win != rwin)
+		return 0;
+	switch (e->type) {
+	case NUG_EXPOSE:
+		rw_draw();
+		return 1;
+	case NUG_CLOSED:
+		rw_close();
+		tab_new("about:home", 1);
+		return 1;
+	case NUG_KEY:
+		if (e->n == 1 && e->key[0] == 27) {
+			rw_close();
+			tab_new("about:home", 1);
+			return 1;
+		}
+		if (e->n == 1 && (e->key[0] == '\r' || e->key[0] == '\n')) {
+			rw_close();
+			restore_apply_session(&pending_sess);
 			return 1;
 		}
 		return 1;
 	case NUG_DOWN:
-		sfh = nug_font_h(NUG_SYSTEM);
-		for (i = 0; i < 4; i++) {
-			y = SW_ROW0 + i * (sfh + 4);
-			if (e->y >= y && e->y < y + sfh + 4 && e->x >= 12 && e->x < SW_W - 12) {
-				sw_pick = sw_opts[i];
-				sw_draw();
-				return 1;
-			}
-		}
-		if (e->y >= SW_CHK_HTTPS_Y - 2 && e->y < SW_CHK_HTTPS_Y + 16) {
-			sw_https = !sw_https;
-			sw_draw();
-			return 1;
-		}
-		if (e->y >= SW_CHK_IMGS_Y - 2 && e->y < SW_CHK_IMGS_Y + 16) {
-			sw_imgs = !sw_imgs;
-			sw_draw();
-			return 1;
-		}
-		if (e->y >= SW_BTN_Y && e->y < SW_BTN_Y + SW_BTN_H) {
-			if (e->x >= SW_CANCEL_X && e->x < SW_CANCEL_X + SW_BTN_W)
-				sw_held = 0;
-			else if (e->x >= SW_OK_X && e->x < SW_OK_X + SW_BTN_W)
-				sw_held = 1;
+		if (e->y >= RW_BTN_Y && e->y < RW_BTN_Y + RW_BTN_H) {
+			if (e->x >= RW_FRESH_X && e->x < RW_FRESH_X + RW_BTN_W)
+				rwin_held = 0;
+			else if (e->x >= RW_LOAD_X && e->x < RW_LOAD_X + RW_BTN_W)
+				rwin_held = 1;
 			else
-				sw_held = -1;
-			if (sw_held >= 0)
-				sw_draw();
+				rwin_held = -1;
+			if (rwin_held >= 0)
+				rw_draw();
 		}
 		return 1;
 	case NUG_UP:
-		if (sw_held == 0) {
-			sw_held = -1;
-			settings_close();
-		} else if (sw_held == 1) {
-			sw_held = -1;
-			settings_apply();
+		if (rwin_held == 0) {
+			rw_close();
+			tab_new("about:home", 1);
+		} else if (rwin_held == 1) {
+			rw_close();
+			restore_apply_session(&pending_sess);
 		}
 		return 1;
 	case NUG_MENU:
@@ -2122,19 +2547,23 @@ int main(void)
 		    nug_font_h(NUG_SYSTEM) + 4);
 	bm_sb.open = prefs.bm_open;
 	bm_sb.empty_msg = "No bookmarks";
+	nug_tabs_init(&tabbar, 0, 4);
 
 	nug_about("nugsurf\nWeb browser for Nugget Linux.");
 	nug_help("nugsurf",
 		 "nugsurf\n"
 		 "Click URL bar once to select all; Return to go.\n"
 		 "Toolbar: Sidebar (<), Back, Forward, Reload/Stop, Home.\n"
-		 "Cmd-L: address bar. Cmd-[ / ]: back and forward.\n"
-		 "Cmd-D: bookmark; Cmd-B: toggle Bookmarks sidebar.\n"
-		 "Right-click any link or image to Save As.\n"
+		 "Cmd-T: new tab. Cmd-K: close tab. Cmd-L: address bar.\n"
+		 "Cmd-[ / ]: back and forward. Cmd-D: bookmark. Cmd-B: sidebar.\n"
+		 "Right-click any link to Open in New Tab or Save As.\n"
 		 "Edit /root/.config/nugsurf/home/ for custom offline pages.");
 
 	nug_item(NUG_APP, "Settings...", M_SETTINGS, 0);
 
+	nug_item(NUG_FILE, "New Tab", M_NEWTAB, 'T');
+	nug_item(NUG_FILE, "Close Tab", M_CLOSETAB, 'K');
+	nug_item(NUG_FILE, "-", 0, 0);
 	nug_item(NUG_FILE, "Save Page As...", M_SAVEPAGE, 'S');
 	nug_item(NUG_FILE, "Stop", M_STOP, 0);
 	nug_item(NUG_FILE, "-", 0, 0);
@@ -2158,8 +2587,10 @@ int main(void)
 	nug_item(m_bm, "Bookmarks Sidebar", M_BOOKMARKS, 'B');
 	nug_item_check(M_BOOKMARKS, prefs.bm_open);
 
-	W = nug_screen_w > 480 ? 460 : nug_screen_w - 24;
-	H = nug_screen_h > 300 ? 290 : nug_screen_h - 48;
+	W = (prefs.remember_win && prefs.win_w >= MINW) ? prefs.win_w :
+	    (nug_screen_w > 480 ? 460 : nug_screen_w - 24);
+	H = (prefs.remember_win && prefs.win_h >= MINH) ? prefs.win_h :
+	    (nug_screen_h > 300 ? 290 : nug_screen_h - 48);
 	if (W < MINW)
 		W = MINW;
 	if (H < MINH)
@@ -2167,9 +2598,12 @@ int main(void)
 	{
 		int wflags = NUG_GROW | NUG_OWN_GROW | NUG_REDRAWS | NUG_DIRECT | NUG_MAX_NO_TITLE;
 
-		if (prefs.maximized)
+		if (prefs.remember_win && prefs.maximized)
 			wflags |= NUG_MAXIMIZED;
-		win = nug_window(W, H, wflags, "nugsurf");
+		if (prefs.remember_win && prefs.win_x != NUG_POS_AUTO && prefs.win_y != NUG_POS_AUTO)
+			win = nug_window_at(prefs.win_x, prefs.win_y, W, H, wflags, "nugsurf");
+		else
+			win = nug_window(W, H, wflags, "nugsurf");
 	}
 	if (win < 0)
 		return 1;
@@ -2178,7 +2612,22 @@ int main(void)
 	set_status("Ready.");
 	hist_i = -1;
 	hist_n = 0;
-	go_home();
+	ntabs = 0;
+	cur_tab = 0;
+	{
+		struct surf_session sess;
+
+		if (prefs.restore_tabs && surf_session_load(&sess)) {
+			if (sess.ntabs > 1) {
+				draw_all();
+				rw_open(&sess);
+			} else {
+				restore_apply_session(&sess);
+			}
+		} else {
+			tab_new("about:home", 1);
+		}
+	}
 
 	{
 		struct nug_event peek_ev;
@@ -2194,6 +2643,8 @@ int main(void)
 			break;
 		}
 
+		if (rw_event(&e))
+			continue;
 		if (dl_event(&e))
 			continue;
 		if (settings_event(&e))
@@ -2214,21 +2665,24 @@ int main(void)
 
 		switch (e.type) {
 		case NUG_EXPOSE: {
-			int rows = content_rows(), bot = chrome_top + rows * FH;
+			int bt = body_top();
+			int rows = content_rows(), bot = bt + rows * FH;
 			int cx0 = content_x0(), cx1 = content_x1() - SBW;
 
 			nug_clip(win, e.x, e.y, e.x1, e.y1);
 			addr_drawn = 0;
 			ctrl_drawn_idx = -1;
-			if (e.y < chrome_top)
+			if (e.y < TAB_H)
+				draw_tabs();
+			if (e.y < bt && e.y1 > TAB_H)
 				draw_chrome_top();
 			if (e.y1 > H - chrome_bot)
 				draw_status_bar();
-			if (prefs.bm_open && e.x < cx0 && e.y1 > chrome_top && e.y < H - chrome_bot)
+			if (prefs.bm_open && e.x < cx0 && e.y1 > bt && e.y < H - chrome_bot)
 				draw_sidebar();
-			if (e.x1 > cx0 && e.x < cx1 && e.y1 > chrome_top && e.y < H - chrome_bot) {
-				int r0 = (e.y - chrome_top) / FH;
-				int r1 = (e.y1 - chrome_top + FH - 1) / FH;
+			if (e.x1 > cx0 && e.x < cx1 && e.y1 > bt && e.y < H - chrome_bot) {
+				int r0 = (e.y - bt) / FH;
+				int r1 = (e.y1 - bt + FH - 1) / FH;
 
 				if (r0 < 0)
 					r0 = 0;
@@ -2238,7 +2692,7 @@ int main(void)
 				if (bot < H - chrome_bot && e.y1 > bot)
 					nug_fill(win, cx0, bot, cx1, H - chrome_bot, NUG_WHITE);
 			}
-			if (e.x1 > W - SBW && e.y1 > chrome_top && e.y < H - chrome_bot)
+			if (e.x1 > W - SBW && e.y1 > bt && e.y < H - chrome_bot)
 				draw_scrollbar();
 			nug_clip_off();
 			break;
@@ -2247,11 +2701,22 @@ int main(void)
 			int z = e.clicks ? 1 : 0;
 			int old_cols = content_cols();
 			int size_changed = (e.x1 != W || e.y1 != H);
+			int dirty = 0;
 
 			if (z != prefs.maximized) {
 				prefs.maximized = z;
-				prefs_save(&prefs);
+				dirty = 1;
 			}
+			if (!z && (e.x != prefs.win_x || e.y != prefs.win_y ||
+				   e.x1 != prefs.win_w || e.y1 != prefs.win_h)) {
+				prefs.win_x = e.x;
+				prefs.win_y = e.y;
+				prefs.win_w = e.x1;
+				prefs.win_h = e.y1;
+				dirty = 1;
+			}
+			if (dirty && prefs.remember_win)
+				prefs_save(&prefs);
 			if (size_changed) {
 				W = e.x1;
 				H = e.y1;
@@ -2288,8 +2753,27 @@ int main(void)
 			break;
 		}
 		case NUG_DOWN:
-			/* Top toolbar & URL bar */
-			if (e.y < chrome_top) {
+			/* Top tab bar (shared SDK nugtabs) */
+			if (e.y < TAB_H) {
+				int ti = -1;
+				int th;
+
+				if (focus_addr) {
+					focus_addr = 0;
+					draw_url_bar(0);
+				}
+				th = nug_tabs_hit(&tabbar, W, ntabs, e.x, e.y, &ti);
+				if (th == NUG_TAB_SELECT)
+					tab_switch(ti);
+				else if (th == NUG_TAB_CLOSE)
+					tab_close(ti);
+				else if (th == NUG_TAB_PLUS)
+					tab_new("about:home", 1);
+				break;
+			}
+
+			/* Toolbar & URL bar */
+			if (e.y < body_top()) {
 				int ux0 = url_bar_x0(), i;
 
 				if (e.x >= ux0) {
@@ -2332,7 +2816,7 @@ int main(void)
 			/* Shared SDK Bookmarks sidebar (list, inner scrollbar, bottom '<->' grip) */
 			if (prefs.bm_open) {
 				int item = -1;
-				int sr = nug_sb_down(&bm_sb, win, W, chrome_top, H - chrome_bot,
+				int sr = nug_sb_down(&bm_sb, win, W, body_top(), H - chrome_bot,
 						     H - chrome_bot, H, e.x, e.y, &item);
 
 				if (sr == NUG_SB_SCROLL) {
@@ -2461,7 +2945,7 @@ int main(void)
 
 		case NUG_DRAG:
 			if (prefs.bm_open) {
-				int sr = nug_sb_drag(&bm_sb, win, W, chrome_top,
+				int sr = nug_sb_drag(&bm_sb, win, W, body_top(),
 						     bm_sb.resize_drag ? H : (H - chrome_bot),
 						     e.x, e.y);
 
@@ -2475,10 +2959,10 @@ int main(void)
 			if (sb_drag) {
 				int rows = content_rows();
 				int max_top = page.nlines > rows ? page.nlines - rows : 0;
-				int track = (H - chrome_bot) - chrome_top - 3 * SBW;
+				int track = (H - chrome_bot) - body_top() - 3 * SBW;
 
 				if (max_top > 0 && track > 0) {
-					int nt = (int)((long)(e.y - sb_grab - (chrome_top + SBW)) * max_top / track);
+					int nt = (int)((long)(e.y - sb_grab - (body_top() + SBW)) * max_top / track);
 
 					if (nt < 0)
 						nt = 0;
@@ -2491,7 +2975,7 @@ int main(void)
 				}
 				break;
 			}
-			if (focus_addr && e.y < chrome_top) {
+			if (focus_addr && e.y >= TAB_H && e.y < body_top()) {
 				int cell = (e.x - (url_bar_x0() + 3)) / FW;
 
 				if (nf_drag(&addr_nf, nf_cell_index(&addr_nf, cell < 0 ? 0 : cell)))
@@ -2507,7 +2991,7 @@ int main(void)
 
 		case NUG_UP:
 			if (prefs.bm_open) {
-				int sr = nug_sb_up(&bm_sb, win, W, chrome_top, H);
+				int sr = nug_sb_up(&bm_sb, win, W, body_top(), H);
 
 				if (sr == NUG_SB_RESIZED) {
 					prefs.bm_w = bm_sb.width;
@@ -2525,7 +3009,7 @@ int main(void)
 
 				tb_held = -1;
 				draw_tb_btn(b);
-				if (e.y >= 0 && e.y < chrome_top && e.x >= bx && e.x < bx + TB_BTN_W) {
+				if (e.y >= TAB_H && e.y < body_top() && e.x >= bx && e.x < bx + TB_BTN_W) {
 					if (b == TB_SIDEBAR)
 						toggle_sidebar();
 					else if (b == TB_BACK)
@@ -2565,7 +3049,7 @@ int main(void)
 		case NUG_CONTEXT:
 			/* Right-click in Bookmarks sidebar */
 			if (prefs.bm_open) {
-				int bi = nug_sb_hit_item(&bm_sb, W, chrome_top, H - chrome_bot, e.x, e.y);
+				int bi = nug_sb_hit_item(&bm_sb, W, body_top(), H - chrome_bot, e.x, e.y);
 
 				if (bi >= 0 && bi < bms.n) {
 					ctx_bm_idx = bi;
@@ -2580,6 +3064,7 @@ int main(void)
 			if (hit_link(e.x, e.y, ctx_url, sizeof(ctx_url))) {
 				nug_context_clear();
 				nug_context_item("Open Link", M_CTX_OPEN);
+				nug_context_item("Open Link in New Tab", M_CTX_OPEN_TAB);
 				nug_context_item("Save Link As...", M_CTX_SAVELINK);
 				nug_context_show();
 				break;
@@ -2773,6 +3258,12 @@ int main(void)
 				set_status("Stopped.");
 				draw_chrome();
 				break;
+			case M_NEWTAB:
+				tab_new("about:home", 1);
+				break;
+			case M_CLOSETAB:
+				tab_close(cur_tab);
+				break;
 			case M_HOME:
 				go_home();
 				break;
@@ -2823,6 +3314,10 @@ int main(void)
 				if (ctx_url[0])
 					navigate(ctx_url, 1);
 				break;
+			case M_CTX_OPEN_TAB:
+				if (ctx_url[0])
+					tab_new(ctx_url, !prefs.open_tabs_bg);
+				break;
 			case M_CTX_SAVELINK:
 			case M_CTX_SAVEIMG:
 				if (ctx_url[0])
@@ -2849,15 +3344,20 @@ int main(void)
 			break;
 
 		case NUG_CLOSED:
-			dl_close();
-			settings_close();
-			while (npics)
-				close_pic(0);
-			free(raw_doc);
-			html_free(&page);
-			return 0;
+			goto quit_app;
 		}
 	}
 	}
+quit_app:
+	if (ntabs > 0)
+		session_save_now();
+	prefs_save(&prefs);
+	rw_close();
+	dl_close();
+	settings_close();
+	while (npics)
+		close_pic(0);
+	free(raw_doc);
+	html_free(&page);
 	return 0;
 }

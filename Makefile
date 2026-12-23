@@ -7,6 +7,7 @@ APP_SRCS   := src/nugsurf.c src/http.c src/html.c src/bookmarks.c src/prefs.c sr
 APP_HDRS   := src/http.h src/html.h src/bookmarks.h src/prefs.h src/img.h src/picojpeg.h src/home_bundle.h \
               $(MAC68K_DIR)/src/sdk/include/nugapp.h $(MAC68K_DIR)/src/sdk/include/nugproto.h \
               $(MAC68K_DIR)/src/sdk/include/nugsidebar.h $(MAC68K_DIR)/src/sdk/include/nugicon.h \
+              $(MAC68K_DIR)/src/sdk/include/nugsettings.h $(MAC68K_DIR)/src/sdk/include/nugtabs.h \
               $(MAC68K_DIR)/build/sdk/include/nug_ui_icons.h
 HOME_FILES := $(shell find home_page -type f 2>/dev/null)
 

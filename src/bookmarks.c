@@ -14,16 +14,18 @@
 
 static void parse_buf(struct bookmarks *b, char *buf)
 {
-	char *p, *e;
+	char *p, *e, *next;
 
-	for (p = buf; *p && b->n < BM_MAX; p = *e ? e + 1 : e) {
+	for (p = buf; *p && b->n < BM_MAX; p = next) {
 		char *tab;
 
 		e = strchr(p, '\n');
-		if (!e)
-			e = p + strlen(p);
-		else
+		if (e) {
 			*e = 0;
+			next = e + 1;
+		} else {
+			next = p + strlen(p);
+		}
 		if (!p[0] || p[0] == '#')
 			continue;
 		tab = strchr(p, '\t');
