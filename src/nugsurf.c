@@ -344,43 +344,25 @@ static void draw_tb_btn(int idx)
 
 static void draw_url_bar(int full)
 {
-	char shown[120];
-	unsigned char inv[120];
 	int ux0 = url_bar_x0(), ux1 = W - 2;
-	int vis = (ux1 - ux0 - 6) / FW;
-	struct nf_run_ctx rc;
-	int all;
+	int y0 = TAB_H + 2, h = chrome_top - 4;
 
-	if (vis < 4)
-		vis = 4;
-	if (vis > 119)
-		vis = 119;
-	nf_cells(&addr_nf, vis, focus_addr, shown, inv);
-	all = full || !addr_drawn || vis != addr_vis;
-	rc.win = win;
-	rc.x = ux0 + 3;
-	rc.y = TAB_H + 3;
-	rc.s = shown;
 	if (!full)
-		nug_update_begin(win, ux0 + 3, TAB_H + 3, ux0 + 3 + vis * FW, TAB_H + 3 + FH);
-	nf_diff(addr_shown, addr_inv, shown, inv, vis, all, nf_run_draw, &rc);
+		nug_update_begin(win, ux0, y0, ux1, y0 + h);
+	nug_tbox_draw(win, &addr_nf, ux0, y0, ux1 - ux0, h, focus_addr, 0);
 	if (!full)
 		nug_update_end();
-	memcpy(addr_shown, shown, vis);
-	memcpy(addr_inv, inv, vis);
-	addr_vis = vis;
 	addr_drawn = 1;
 }
 
 static void draw_chrome_top(void)
 {
-	int ux0 = url_bar_x0(), ux1 = W - 2, i;
+	int i;
 
 	nug_fill(win, 0, TAB_H, W, TAB_H + chrome_top, NUG_WHITE);
 	nug_fill(win, 0, TAB_H + chrome_top - 1, W, TAB_H + chrome_top, NUG_BLACK);
 	for (i = 0; i < TB_COUNT; i++)
 		draw_tb_btn(i);
-	nug_frame(win, ux0, TAB_H + 2, ux1, TAB_H + chrome_top - 2);
 	draw_url_bar(1);
 }
 
@@ -702,10 +684,8 @@ static int cell_is_link_range(int l0, int l1, int x)
 static void draw_ctrl_field(int ci, int full)
 {
 	struct html_ctrl *C;
-	char shown[64];
-	unsigned char inv[64];
-	int cx0, x0, x1, y0, vis, i, all, rows;
-	struct nf_run_ctx rc;
+	int cx0, x0, x1, y0, bh, rows;
+	char mask;
 
 	if (ci < 0 || ci >= page.nctrls)
 		return;
@@ -718,37 +698,20 @@ static void draw_ctrl_field(int ci, int full)
 	cx0 = content_x0();
 	x0 = cx0 + 4 + C->x0 * FW;
 	x1 = cx0 + 4 + C->x1 * FW;
-	y0 = body_top() + (C->line - top_line) * FH;
-	vis = (x1 - x0 - 4) / FW;
-	if (vis < 1)
-		vis = 1;
-	if (vis > 63)
-		vis = 63;
-	nf_cells(&C->nf, vis, focus_ctrl == ci, shown, inv);
-	if (C->type == CTRL_PASSWORD) {
-		for (i = 0; i < vis; i++)
-			if (C->nf.top + i < C->nf.len)
-				shown[i] = '*';
+	y0 = body_top() + (C->line - top_line) * FH - 2;
+	bh = FH + 4;
+	if (y0 < body_top()) {
+		bh -= (body_top() - y0);
+		y0 = body_top();
 	}
-	all = full || ctrl_drawn_idx != ci || ctrl_drawn_top != top_line || ctrl_vis != vis;
-	rc.win = win;
-	rc.x = x0 + 2;
-	rc.y = y0;
-	rc.s = shown;
+	mask = (C->type == CTRL_PASSWORD) ? '*' : 0;
 	if (!full)
-		nug_update_begin(win, x0 + 2, y0, x0 + 2 + vis * FW, y0 + FH);
-	nf_diff(ctrl_shown, ctrl_inv, shown, inv, vis, all, nf_run_draw, &rc);
+		nug_update_begin(win, x0, y0, x1, y0 + bh);
+	nug_tbox_draw(win, &C->nf, x0, y0, x1 - x0, bh, focus_ctrl == ci, mask);
 	if (!full)
 		nug_update_end();
-	if (focus_ctrl == ci) {
-		memcpy(ctrl_shown, shown, vis);
-		memcpy(ctrl_inv, inv, vis);
-		ctrl_vis = vis;
-		ctrl_drawn_idx = ci;
-		ctrl_drawn_top = top_line;
-	} else if (ctrl_drawn_idx == ci) {
-		ctrl_drawn_idx = -1;
-	}
+	ctrl_drawn_idx = (focus_ctrl == ci) ? ci : -1;
+	ctrl_drawn_top = top_line;
 }
 
 static void draw_ctrl(int ci, int cx0, int y)
@@ -756,74 +719,25 @@ static void draw_ctrl(int ci, int cx0, int y)
 	struct html_ctrl *C = &page.ctrls[ci];
 	int x0 = cx0 + 4 + C->x0 * FW;
 	int x1 = cx0 + 4 + C->x1 * FW;
-	int y0 = y, y1 = y + FH;
+	int y0 = y - 2, bh = FH + 4;
 
+	if (y0 < body_top()) {
+		bh -= (body_top() - y0);
+		y0 = body_top();
+	}
 	if (C->type == CTRL_TEXT || C->type == CTRL_PASSWORD || C->type == CTRL_TEXTAREA) {
-		nug_fill(win, x0, y0, x1, y1, NUG_WHITE);
-		nug_frame(win, x0, y0, x1, y1);
 		draw_ctrl_field(ci, 1);
 	} else if (C->type == CTRL_CHECKBOX) {
-		int bx = x0 + 2, by = y0 + (FH - 10) / 2;
-
-		nug_fill(win, bx, by, bx + 10, by + 10, NUG_WHITE);
-		nug_frame(win, bx, by, bx + 10, by + 10);
-		if (C->checked) {
-			int k;
-
-			for (k = 2; k < 8; k++) {
-				nug_fill(win, bx + k, by + k, bx + k + 1, by + k + 1, NUG_BLACK);
-				nug_fill(win, bx + 9 - k, by + k, bx + 10 - k, by + k + 1, NUG_BLACK);
-			}
-		}
+		nug_checkbox(win, x0 + 2, y + (FH - 12) / 2, C->checked);
 	} else if (C->type == CTRL_RADIO) {
-		int bx = x0 + 2, by = y0 + (FH - 10) / 2;
-
-		nug_fill(win, bx, by, bx + 10, by + 10, NUG_WHITE);
-		/* Classic Mac chamfered circle outline */
-		nug_fill(win, bx + 3, by, bx + 7, by + 1, NUG_BLACK);
-		nug_fill(win, bx + 3, by + 9, bx + 7, by + 10, NUG_BLACK);
-		nug_fill(win, bx, by + 3, bx + 1, by + 7, NUG_BLACK);
-		nug_fill(win, bx + 9, by + 3, bx + 10, by + 7, NUG_BLACK);
-		nug_fill(win, bx + 1, by + 1, bx + 3, by + 3, NUG_BLACK);
-		nug_fill(win, bx + 7, by + 1, bx + 9, by + 3, NUG_BLACK);
-		nug_fill(win, bx + 1, by + 7, bx + 3, by + 9, NUG_BLACK);
-		nug_fill(win, bx + 7, by + 7, bx + 9, by + 9, NUG_BLACK);
-		if (C->checked)
-			nug_fill(win, bx + 3, by + 3, bx + 7, by + 7, NUG_BLACK);
+		nug_radio(win, x0 + 2, y + (FH - 12) / 2, C->checked);
 	} else if (C->type == CTRL_SUBMIT || C->type == CTRL_RESET) {
-		int down = (ctrl_held == ci);
-		int n = (int)strlen(C->val);
-		int maxn = (x1 - x0 - 4) / FW;
-
-		if (n > maxn)
-			n = maxn;
-		nug_fill(win, x0, y0, x1, y1, down ? NUG_BLACK : NUG_WHITE);
-		nug_frame(win, x0, y0, x1, y1);
-		nug_text(win, x0 + (x1 - x0 - n * FW) / 2, y0, NUG_MONO,
-			 down ? NUG_CELLS_INVERSE : NUG_CELLS, C->val, n);
+		nug_btn(win, x0, y0, x1 - x0, bh, C->val, 0, ctrl_held == ci, 1);
 	} else if (C->type == CTRL_SELECT) {
 		const char *lab = (C->opts && C->nopts > 0 && C->sel_idx >= 0 && C->sel_idx < C->nopts) ?
 			C->opts[C->sel_idx].label : "";
-		int n = (int)strlen(lab);
-		int maxn = (x1 - x0 - 16) / FW;
 
-		if (maxn < 1)
-			maxn = 1;
-		if (n > maxn)
-			n = maxn;
-		nug_fill(win, x0, y0, x1, y1, NUG_WHITE);
-		nug_frame(win, x0, y0, x1, y1);
-		/* Shadow line for classic Mac popup menu look */
-		nug_fill(win, x0 + 2, y1, x1 + 1, y1 + 1, NUG_BLACK);
-		nug_fill(win, x1, y0 + 2, x1 + 1, y1 + 1, NUG_BLACK);
-		nug_text(win, x0 + 3, y0, NUG_MONO, NUG_CELLS, lab, n);
-		/* Crisp downward dropdown triangle */
-		{
-			int k, tx = x1 - 7, ty = y0 + (FH - 4) / 2;
-
-			for (k = 0; k < 4; k++)
-				nug_fill(win, tx - (3 - k), ty + k, tx + (4 - k), ty + k + 1, NUG_BLACK);
-		}
+		nug_popup(win, x0, y0, x1 - x0, bh, lab);
 	}
 }
 
@@ -1435,16 +1349,8 @@ static void dl_draw_btn(int which, int on)
 {
 	int x = which ? DW_SAVE_X : DW_CANCEL_X;
 	const char *lab = which ? "Save" : "Cancel";
-	int tw, y = DW_BTN_Y;
 
-	nug_fill(dwin, x - 2, y - 2, x + DW_BTN_W + 2, y + DW_BTN_H + 2, NUG_WHITE);
-	nug_fill(dwin, x, y, x + DW_BTN_W, y + DW_BTN_H, on ? NUG_BLACK : NUG_WHITE);
-	nug_frame(dwin, x, y, x + DW_BTN_W, y + DW_BTN_H);
-	if (which)
-		nug_frame(dwin, x - 2, y - 2, x + DW_BTN_W + 2, y + DW_BTN_H + 2);
-	tw = nug_text_w(NUG_SYSTEM, lab, (int)strlen(lab));
-	nug_text(dwin, x + (DW_BTN_W - tw) / 2, y + (DW_BTN_H - nug_font_h(NUG_SYSTEM)) / 2,
-		 NUG_SYSTEM, on ? NUG_TEXT_WHITE : NUG_TEXT_BLACK, lab, (int)strlen(lab));
+	nug_btn(dwin, x, DW_BTN_Y, DW_BTN_W, DW_BTN_H, lab, which, on, 1);
 }
 
 static void dl_draw(void)
@@ -1485,17 +1391,8 @@ static void dl_draw(void)
 
 	/* Filename field */
 	nug_text(dwin, 12, DW_FN_Y - 14, NUG_SYSTEM, NUG_TEXT_BLACK, "Save as:", 8);
-	nug_frame(dwin, 12, DW_FN_Y, DW_W - 12, DW_FN_Y + FH + 4);
-	vis = (DW_W - 30) / FW;
-	if (vis > 47)
-		vis = 47;
-	nf_cells(&dl_nf, vis, 1, shown, inv);
-	{
-		struct nf_run_ctx rc = { dwin, 15, DW_FN_Y + 2, shown };
-
-		nf_diff(NULL, NULL, shown, inv, vis, 1, nf_run_draw, &rc);
-	}
-	(void)i;
+	nug_tbox_draw(dwin, &dl_nf, 12, DW_FN_Y, DW_W - 24, FH + 4, 1, 0);
+	(void)shown; (void)inv; (void)i; (void)vis;
 	dl_draw_btn(0, dl_held == 0);
 	dl_draw_btn(1, dl_held == 1);
 }
@@ -1632,9 +1529,7 @@ static int dl_event(struct nug_event *e)
 			return 1;
 		}
 		if (e->y >= DW_FN_Y && e->y < DW_FN_Y + FH + 4 && e->x >= 12 && e->x < DW_W - 12) {
-			int cell = (e->x - 15) / FW;
-
-			nf_down(&dl_nf, nf_cell_index(&dl_nf, cell < 0 ? 0 : cell), e->clicks);
+			nf_down(&dl_nf, nug_tbox_index(&dl_nf, e->x - 16, 0), e->clicks);
 			dl_draw();
 			return 1;
 		}
@@ -2422,16 +2317,8 @@ static void rw_draw_btn(int which, int on)
 {
 	int x = which ? RW_LOAD_X : RW_FRESH_X;
 	const char *lab = which ? "Load Tabs" : "Start Fresh";
-	int tw, y = RW_BTN_Y;
 
-	nug_fill(rwin, x - 2, y - 2, x + RW_BTN_W + 2, y + RW_BTN_H + 2, NUG_WHITE);
-	nug_fill(rwin, x, y, x + RW_BTN_W, y + RW_BTN_H, on ? NUG_BLACK : NUG_WHITE);
-	nug_frame(rwin, x, y, x + RW_BTN_W, y + RW_BTN_H);
-	if (which)
-		nug_frame(rwin, x - 1, y - 1, x + RW_BTN_W + 1, y + RW_BTN_H + 1);
-	tw = nug_text_w(NUG_SYSTEM, lab, (int)strlen(lab));
-	nug_text(rwin, x + (RW_BTN_W - tw) / 2, y + (RW_BTN_H - nug_font_h(NUG_SYSTEM)) / 2,
-		 NUG_SYSTEM, on ? NUG_TEXT_WHITE : NUG_TEXT_BLACK, lab, (int)strlen(lab));
+	nug_btn(rwin, x, RW_BTN_Y, RW_BTN_W, RW_BTN_H, lab, which, on, 1);
 }
 
 static void rw_draw(void)
@@ -2777,7 +2664,6 @@ int main(void)
 				int ux0 = url_bar_x0(), i;
 
 				if (e.x >= ux0) {
-					int cell = (e.x - (ux0 + 3)) / FW;
 					int prev_ctrl = focus_ctrl;
 
 					focus_ctrl = -1;
@@ -2788,9 +2674,7 @@ int main(void)
 						focus_addr = 1;
 						nf_all(&addr_nf);
 					} else {
-						if (cell < 0)
-							cell = 0;
-						nf_down(&addr_nf, nf_cell_index(&addr_nf, cell), e.clicks);
+						nf_down(&addr_nf, nug_tbox_index(&addr_nf, e.x - (ux0 + 4), 0), e.clicks);
 					}
 					draw_url_bar(0);
 					break;
@@ -2872,13 +2756,13 @@ int main(void)
 					if (C->type == CTRL_TEXT || C->type == CTRL_PASSWORD ||
 					    C->type == CTRL_TEXTAREA) {
 						int cx0 = content_x0();
-						int cell = (e.x - (cx0 + 4 + C->x0 * FW + 2)) / FW;
 						int prev_ctrl = focus_ctrl;
+						char mask = (C->type == CTRL_PASSWORD) ? '*' : 0;
 
 						focus_ctrl = ci;
 						if (prev_ctrl >= 0 && prev_ctrl != ci)
 							draw_ctrl_field(prev_ctrl, 0);
-						nf_down(&C->nf, nf_cell_index(&C->nf, cell < 0 ? 0 : cell), e.clicks);
+						nf_down(&C->nf, nug_tbox_index(&C->nf, e.x - (cx0 + 4 + C->x0 * FW + 4), mask), e.clicks);
 						draw_ctrl_field(ci, 0);
 					} else if (C->type == CTRL_CHECKBOX) {
 						focus_ctrl = -1;
@@ -2976,15 +2860,13 @@ int main(void)
 				break;
 			}
 			if (focus_addr && e.y >= TAB_H && e.y < body_top()) {
-				int cell = (e.x - (url_bar_x0() + 3)) / FW;
-
-				if (nf_drag(&addr_nf, nf_cell_index(&addr_nf, cell < 0 ? 0 : cell)))
+				if (nf_drag(&addr_nf, nug_tbox_index(&addr_nf, e.x - (url_bar_x0() + 4), 0)))
 					draw_url_bar(0);
 			} else if (focus_ctrl >= 0 && focus_ctrl < page.nctrls) {
 				struct html_ctrl *C = &page.ctrls[focus_ctrl];
-				int cell = (e.x - (content_x0() + 4 + C->x0 * FW + 2)) / FW;
+				char mask = (C->type == CTRL_PASSWORD) ? '*' : 0;
 
-				if (nf_drag(&C->nf, nf_cell_index(&C->nf, cell < 0 ? 0 : cell)))
+				if (nf_drag(&C->nf, nug_tbox_index(&C->nf, e.x - (content_x0() + 4 + C->x0 * FW + 4), mask)))
 					draw_ctrl_field(focus_ctrl, 0);
 			}
 			break;
