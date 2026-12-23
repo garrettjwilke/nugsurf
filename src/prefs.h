@@ -52,6 +52,13 @@ int surf_session_load(struct surf_session *s);	/* 1 loaded, 0 none */
 int surf_session_save(const struct surf_session *s);
 void surf_session_clear(void);
 
+/* Simple disk cache for fast session restore, tab switching, and Back/Forward. */
+int surf_cache_put(const char *req_url, const char *final_url, const char *mime,
+		   const unsigned char *body, int blen);
+int surf_cache_get(const char *req_url, char *final_url, int furl_max,
+		   char *mime, int mime_max, unsigned char **body_out, int *blen_out);
+void surf_cache_clear(void);
+
 /* 1 if /root is a writable home volume (HD10), else 0 */
 int prefs_home_ok(void);
 

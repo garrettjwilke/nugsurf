@@ -193,6 +193,7 @@ static void draw_all(void);
 static void draw_chrome(void);
 static void draw_tabs(void);
 static void draw_page(void);
+static void navigate_ex(const char *raw, int push, int use_cache);
 static void navigate(const char *raw, int push);
 static void navigate_post(const char *url, const char *post_body, int post_len);
 static void open_picture(const char *url);
@@ -463,7 +464,7 @@ static void tab_switch(int idx)
 	tab_sync_in(idx);
 	pending_top_line = tabs[cur_tab].top_line;
 	draw_tabs();
-	navigate(tabs[cur_tab].url[0] ? tabs[cur_tab].url : "about:home", 0);
+	navigate_ex(tabs[cur_tab].url[0] ? tabs[cur_tab].url : "about:home", 0, 1);
 	session_save_now();
 }
 
@@ -520,7 +521,7 @@ static void tab_close(int idx)
 		tab_sync_in(next);
 		pending_top_line = tabs[cur_tab].top_line;
 		draw_tabs();
-		navigate(tabs[cur_tab].url[0] ? tabs[cur_tab].url : "about:home", 0);
+		navigate_ex(tabs[cur_tab].url[0] ? tabs[cur_tab].url : "about:home", 0, 1);
 	} else {
 		draw_tabs();
 	}
@@ -1679,6 +1680,11 @@ static void handle_response(unsigned char *body, int blen, const struct http_inf
 		nug_title(win, page.title[0] ? page.title : "nugsurf");
 		if (push)
 			hist_push(final_u);
+		if (!url_is_local(req_url)) {
+			surf_cache_put(req_url, final_u, mime, body, blen);
+			if (strcmp(final_u, req_url) != 0)
+				surf_cache_put(final_u, final_u, mime, body, blen);
+		}
 		tab_sync_out();
 		snprintf(kb, sizeof(kb), "%d KB", (blen + 1023) / 1024);
 		set_status(kb);
@@ -1726,7 +1732,7 @@ static void navigate_post(const char *url, const char *post_body, int post_len)
 	handle_response(body, blen, &info, url, 1);
 }
 
-static void navigate(const char *raw, int push)
+static void navigate_ex(const char *raw, int push, int use_cache)
 {
 	static char url[ADDR_MAX], err[160];
 	static struct http_info info;
@@ -1768,6 +1774,16 @@ static void navigate(const char *raw, int push)
 		frog_url(url, sizeof(url), 0, go);
 	}
 
+	if (use_cache && !url_is_local(url)) {
+		memset(&info, 0, sizeof(info));
+		if (surf_cache_get(url, info.final_url, sizeof(info.final_url),
+				   info.content_type, sizeof(info.content_type),
+				   &body, &blen)) {
+			handle_response(body, blen, &info, url, push);
+			return;
+		}
+	}
+
 fetch_again:
 	loading = 1;
 	if (!url_is_local(url)) {
@@ -1794,6 +1810,11 @@ fetch_again:
 	handle_response(body, blen, &info, url, push);
 }
 
+static void navigate(const char *raw, int push)
+{
+	navigate_ex(raw, push, 0);
+}
+
 static void go_home(void)
 {
 	navigate("about:home", 1);
@@ -1804,7 +1825,7 @@ static void go_back(void)
 	if (hist_i <= 0)
 		return;
 	hist_i--;
-	navigate(hist[hist_i], 0);
+	navigate_ex(hist[hist_i], 0, 1);
 }
 
 static void go_forward(void)
@@ -1812,7 +1833,7 @@ static void go_forward(void)
 	if (hist_i + 1 >= hist_n)
 		return;
 	hist_i++;
-	navigate(hist[hist_i], 0);
+	navigate_ex(hist[hist_i], 0, 1);
 }
 
 static void toggle_sidebar(void)
@@ -2054,6 +2075,7 @@ enum {
 	SH_ACT_CLR_HIST,
 	SH_ACT_CLR_SESS,
 	SH_ACT_CLR_BM,
+	SH_ACT_CLR_CACHE,
 };
 
 static const char *const st_page_names[ST_NPG] = {
@@ -2148,6 +2170,8 @@ static void sw_draw(void)
 		y += NUG_ST_ACT_H + 10;
 		nug_st_button(&st_ui, 0, y, 128, NUG_ST_ACT_H,
 			      "Clear Bookmarks", SH_ACT_CLR_BM, 0);
+		nug_st_button(&st_ui, 138, y, 136, NUG_ST_ACT_H,
+			      "Clear Page Cache", SH_ACT_CLR_CACHE, 0);
 		if (st_msg[0])
 			nug_st_text(&st_ui, 0, y + 28, st_msg);
 	}
@@ -2285,6 +2309,10 @@ static int settings_event(struct nug_event *e)
 					draw_sidebar();
 				snprintf(st_msg, sizeof(st_msg), "Bookmarks cleared.");
 				break;
+			case SH_ACT_CLR_CACHE:
+				surf_cache_clear();
+				snprintf(st_msg, sizeof(st_msg), "Page cache cleared.");
+				break;
 			}
 			sw_draw();
 		}
@@ -2312,7 +2340,9 @@ static void restore_apply_session(const struct surf_session *sess)
 	}
 	tab_sync_in(sess->active < ntabs ? sess->active : 0);
 	pending_top_line = tabs[cur_tab].top_line;
-	navigate(tabs[cur_tab].url[0] ? tabs[cur_tab].url : "about:home", 1);
+	nf_set(&addr_nf, tabs[cur_tab].url);
+	draw_tabs();
+	navigate_ex(tabs[cur_tab].url[0] ? tabs[cur_tab].url : "about:home", 1, 1);
 }
 
 static void rw_draw_btn(int which, int on)

@@ -3,12 +3,16 @@
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <dirent.h>
 #include <sys/stat.h>
 #include "nugapp.h"
 #include "prefs.h"
 
 #define CFG_ROOT	"/root/.config"
 #define CFG_DIR		"/root/.config/nugsurf"
+#define CFG_CACHE	"/root/.config/nugsurf/cache"
+#define TMP_CACHE	"/tmp/nugsurf-cache"
+#define CACHE_MAX_BODY	(96 * 1024)
 #define CFG_PREFS	"/root/.config/nugsurf/prefs"
 #define CFG_SESSION	"/root/.config/nugsurf/session"
 #define PREFS_TMP	"/tmp/.nugsurf-prefs"
@@ -356,4 +360,143 @@ void surf_session_clear(void)
 		unlink(CFG_SESSION);
 	if (!prefs_home_ok())
 		nug_disk("x\t" SESS_HFS, NULL, NULL);
+}
+
+static unsigned long url_hash(const char *s)
+{
+	unsigned long h = 2166136261UL;
+
+	while (*s) {
+		h ^= (unsigned char)*s++;
+		h *= 16777619UL;
+	}
+	return h;
+}
+
+static const char *cache_dir(void)
+{
+	if (root_writable()) {
+		prefs_cfg_dir();
+		mkdir(CFG_CACHE, 0755);
+		return CFG_CACHE;
+	}
+	mkdir(TMP_CACHE, 0755);
+	return TMP_CACHE;
+}
+
+int surf_cache_put(const char *req_url, const char *final_url, const char *mime,
+		   const unsigned char *body, int blen)
+{
+	char path[160], hdr[1200];
+	int fd, hlen, ok;
+
+	if (!req_url || !req_url[0] || !body || blen <= 0 || blen > CACHE_MAX_BODY)
+		return -1;
+	snprintf(path, sizeof(path), "%s/%08lx.dat", cache_dir(), url_hash(req_url));
+	hlen = snprintf(hdr, sizeof(hdr), "%s\n%s\n%s\n",
+			req_url,
+			(final_url && final_url[0]) ? final_url : req_url,
+			(mime && mime[0]) ? mime : "text/html");
+	if (hlen <= 0 || hlen >= (int)sizeof(hdr))
+		return -1;
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0)
+		return -1;
+	ok = (write(fd, hdr, (size_t)hlen) == hlen &&
+	      write(fd, body, (size_t)blen) == blen);
+	close(fd);
+	if (!ok) {
+		unlink(path);
+		return -1;
+	}
+	return 0;
+}
+
+int surf_cache_get(const char *req_url, char *final_url, int furl_max,
+		   char *mime, int mime_max, unsigned char **body_out, int *blen_out)
+{
+	char path[160];
+	struct stat st;
+	int fd, n, i, nl[3], nfound = 0, blen;
+	unsigned char *raw, *body;
+
+	if (!req_url || !req_url[0] || !body_out || !blen_out)
+		return 0;
+	snprintf(path, sizeof(path), "%s/%08lx.dat", cache_dir(), url_hash(req_url));
+	if (stat(path, &st) < 0 || st.st_size <= 4 || st.st_size > CACHE_MAX_BODY + 1200)
+		return 0;
+	raw = malloc((size_t)st.st_size + 1);
+	if (!raw)
+		return 0;
+	fd = open(path, O_RDONLY);
+	if (fd < 0) {
+		free(raw);
+		return 0;
+	}
+	n = (int)read(fd, raw, (size_t)st.st_size);
+	close(fd);
+	if (n <= 4) {
+		free(raw);
+		return 0;
+	}
+	for (i = 0; i < n && nfound < 3; i++) {
+		if (raw[i] == '\n')
+			nl[nfound++] = i;
+	}
+	if (nfound < 3) {
+		free(raw);
+		return 0;
+	}
+	raw[nl[0]] = 0;
+	raw[nl[1]] = 0;
+	raw[nl[2]] = 0;
+	if (strcmp((char *)raw, req_url) != 0) {
+		free(raw);
+		return 0;
+	}
+	blen = n - (nl[2] + 1);
+	if (blen <= 0) {
+		free(raw);
+		return 0;
+	}
+	body = malloc((size_t)blen + 1);
+	if (!body) {
+		free(raw);
+		return 0;
+	}
+	memcpy(body, raw + nl[2] + 1, (size_t)blen);
+	body[blen] = 0;
+	if (final_url && furl_max > 0)
+		snprintf(final_url, (size_t)furl_max, "%s", (char *)(raw + nl[0] + 1));
+	if (mime && mime_max > 0)
+		snprintf(mime, (size_t)mime_max, "%s", (char *)(raw + nl[1] + 1));
+	free(raw);
+	*body_out = body;
+	*blen_out = blen;
+	return 1;
+}
+
+static void clear_dir_files(const char *dir)
+{
+	DIR *d = opendir(dir);
+	struct dirent *de;
+
+	if (!d)
+		return;
+	while ((de = readdir(d)) != NULL) {
+		char full[256];
+
+		if (de->d_name[0] == '.')
+			continue;
+		snprintf(full, sizeof(full), "%s/%s", dir, de->d_name);
+		unlink(full);
+	}
+	closedir(d);
+}
+
+void surf_cache_clear(void)
+{
+	if (root_writable())
+		clear_dir_files(CFG_CACHE);
+	clear_dir_files(TMP_CACHE);
 }
