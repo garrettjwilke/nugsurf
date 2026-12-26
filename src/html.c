@@ -5,6 +5,10 @@
 #include "html.h"
 #include "http.h"
 
+#ifdef __m68k__
+extern int crisp_scan_html_text(const char *s, int *has_amp);
+#endif
+
 static void free_lines(struct html_page *p)
 {
 	int i;
@@ -1346,15 +1350,29 @@ int html_parse(struct html_page *p, const char *html, int cols, const char *base
 			continue;
 		}
 		if (skip) {
-			s++;
+			const char *lt = strchr(s, '<');
+			if (!lt)
+				break;
+			s = lt;
 			continue;
 		}
 		{
 			const char *t = s;
 			int n = 0, o;
 
+#ifdef __m68k__
+			int has_amp = 0;
+			n = crisp_scan_html_text(t, &has_amp);
+			if (!has_amp && in_select < 0 && in_textarea < 0 && in_button < 0) {
+				if (n > 0)
+					emit_text(p, &out, t, n);
+				s += n;
+				continue;
+			}
+#else
 			while (t[n] && t[n] != '<')
 				n++;
+#endif
 			o = decode_entities(t, n, tmp, sizeof(tmp));
 			if (in_select >= 0 && in_option && in_select < p->nctrls) {
 				struct html_ctrl *C = &p->ctrls[in_select];
